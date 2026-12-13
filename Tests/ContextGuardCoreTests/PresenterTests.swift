@@ -197,6 +197,56 @@ final class PresenterTests: XCTestCase {
         XCTAssertEqual(host.noticeKeys, [], "the popup showed the send, so no notice")
     }
 
+    func testClosingASaveOnItsWayKeepsItQuiet() throws {
+        let id = try session(1, status: "busy")
+        let p = presenter()
+        p.sync(host, now: t0)
+        try p.answer(id, .yes, from: .popup, now: t0)
+        p.reload(now: t0)
+        p.sync(host, now: t0)
+        XCTAssertEqual(p.progress(try XCTUnwrap(p.session(id))), .nextStep)
+        p.hideQuestion(id, host)
+        XCTAssertEqual(host.questions, [], "✕ closes it before its 45 s are up")
+        p.sync(host, now: t0.addingTimeInterval(1))
+        XCTAssertEqual(host.questions, [], "and it stays closed")
+        // The hook sends it at the session's next step.
+        try edit(id) { s in
+            s.phase = .sent
+            s.appliedAnswerId = Answer.load(id, self.paths)?.id
+            s.sentNonce = "cg-1"
+            s.sendReason = .yes
+        }
+        p.reload(now: t0)
+        p.sync(host, now: t0.addingTimeInterval(10))
+        XCTAssertEqual(host.questions, [])
+        XCTAssertEqual(host.noticeKeys, [], "the popup already said it's saving, so the send raises no notice")
+    }
+
+    func testClosingAWaitStillAnnouncesItsSend() throws {
+        let id = try session(1)
+        let p = presenter()
+        p.sync(host, now: t0)
+        try p.answer(id, .later, from: .popup, now: t0)
+        try edit(id) { $0.phase = .later }
+        p.reload(now: t0)
+        p.sync(host, now: t0)
+        guard case .scheduled = p.progress(try XCTUnwrap(p.session(id))) else {
+            return XCTFail("Wait shows where it compacts by itself")
+        }
+        p.hideQuestion(id, host)
+        XCTAssertEqual(host.questions, [])
+        // Reaching the Wait point, it sends by itself: that's news.
+        try edit(id) { s in
+            s.phase = .sent
+            s.sentNonce = "cg-2"
+            s.sendReason = .later
+            s.sentTokens = 420_000
+        }
+        p.reload(now: t0)
+        p.sync(host, now: t0.addingTimeInterval(600))
+        XCTAssertEqual(host.notices["notice:cg-2"]?.title, "Reached 420k: saving, then compacting")
+    }
+
     func testAQuestionThatGoesAwayCloses() throws {
         let id = try session(1)
         let p = presenter()
