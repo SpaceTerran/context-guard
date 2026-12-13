@@ -29,6 +29,8 @@ public enum Words {
         public static let notNowHelp = "Don't ask again until this session compacts"
         public static let compact = "Compact"
         public static let hideHelp = "Hide until it asks again (the menu can show it)"
+        /// The ✕ once you've answered: the popup only shows how it's going.
+        public static let closeProgressHelp = "Close (what you chose goes on without it)"
         public static let close = "Close"
         public static let question = "Compact this session? It saves its work first."
 

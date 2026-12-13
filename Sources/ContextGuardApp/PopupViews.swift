@@ -39,8 +39,11 @@ struct QuestionView: View {
                     }
                 }
                 Spacer(minLength: 0)
-                // Hiding a question that's about to compact by itself would hide that.
-                if progress == .question, info.autoYesDeadline(model.config, now: Date()) == nil {
+                // Hiding a question that's about to compact by itself would hide that. Once you've
+                // answered, the popup only shows how it's going, and ✕ closes it early.
+                if progress != .question {
+                    CloseButton(help: Words.Popup.closeProgressHelp) { model.hideQuestion(sessionID) }
+                } else if info.autoYesDeadline(model.config, now: Date()) == nil {
                     CloseButton(help: Words.Popup.hideHelp) { model.hideQuestion(sessionID) }
                 }
             }

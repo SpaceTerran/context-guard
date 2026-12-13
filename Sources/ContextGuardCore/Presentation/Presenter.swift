@@ -89,6 +89,9 @@ public final class Presenter {
     private var announced: Set<String> = []
     /// Popups closed with ✕, by session id → the cycle they were closed in.
     private var hidden: [String: Int] = [:]
+    /// Popups closed with ✕ while their save was on its way, by session id → that cycle: the
+    /// popup already said it's saving, so the send itself raises no notice.
+    private var quietSends: [String: Int] = [:]
     /// When each open popup reached what it shows now, for closing it after a moment.
     private var shownSince: [String: (QuestionProgress, Date)] = [:]
     /// "Is off" notices so far: each one is its own, and the same run of clicks names them the same.
@@ -228,8 +231,9 @@ public final class Presenter {
             }
             if let nonce = s.sentNonce, !announced.contains("sent:\(nonce)") {
                 announced.insert("sent:\(nonce)")
-                // A popup that's still open already shows this send.
-                if !host.isOpen(Self.questionKey(info.id)) {
+                // A popup that's still open already shows this send, and so did one you closed
+                // while it was on its way.
+                if !host.isOpen(Self.questionKey(info.id)), quietSends[info.id] != s.cycle {
                     let title = s.sendReason == .later
                         ? "Reached \(info.size(s.sentTokens ?? s.tokens)): saving, then compacting"
                         : Words.Notice.saving
@@ -290,10 +294,15 @@ public final class Presenter {
              key: "notice:off:\(offNotices)", host)
     }
 
-    /// ✕ on a popup: hidden for this cycle. The menu can show it again. Then `sync`.
+    /// ✕ on a popup: hidden for this cycle. The menu can show a question again. Then `sync`.
+    /// Once you've answered, ✕ only closes the popup early: what you chose goes on, and a save
+    /// it showed on its way raises no notice when it goes out.
     public func hideQuestion(_ id: String, _ host: PanelHost) {
-        guard let info = session(id) else { return }
-        hidden[id] = info.state.cycle
+        if let info = session(id) {
+            hidden[id] = info.state.cycle
+            if progress(info).mark == .working { quietSends[id] = info.state.cycle }
+        }
+        shownSince[id] = nil
         host.close(Self.questionKey(id))
     }
 
