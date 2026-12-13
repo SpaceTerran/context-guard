@@ -68,9 +68,21 @@ public sealed class PopupTests
             app.Explained(() => RunningApp.Until(() => RunningApp.Has(answered, "Progress"), "the progress line"));
             Assert.Equal(Text(progress, "text"), app.Find(answered, "Progress").Name);
             Assert.False(RunningApp.Has(answered, "Compact"));
-            Assert.False(RunningApp.Has(answered, "Dismiss"));
+            // ✕ closes it early: what you chose goes on.
+            Assert.Equal(Text(progress.GetProperty("close"), "label"), app.Find(answered, "Dismiss").Name);
         }
         Assert.Equal(3, app.Popups().Length);
+    }
+
+    [Fact]
+    public void TheCrossClosesAnAnsweredPopupEarly()
+    {
+        using var app = new RunningApp("answered");
+        var popup = Popup(app.Board, 0);
+        var window = app.Popup(RunningApp.PopupName(popup));
+        app.Explained(() => RunningApp.Until(() => RunningApp.Has(window, "Progress"), "the progress line"));
+        RunningApp.Press(app.Find(window, "Dismiss"));
+        Assert.Equal(popup.GetProperty("question").GetProperty("session").GetString(), app.Sent("hide").GetProperty("session").GetString());
     }
 
     [Fact]

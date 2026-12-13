@@ -80,6 +80,10 @@
         "question": {
           "heading": "Context at 302k",
           "progress": {
+            "close": {
+              "help": "Close (what you chose goes on without it)",
+              "label": "Close"
+            },
             "mark": "working",
             "text": "Asking it to save at its next step…"
           },
@@ -97,6 +101,10 @@
         "question": {
           "heading": "Context at 302k",
           "progress": {
+            "close": {
+              "help": "Close (what you chose goes on without it)",
+              "label": "Close"
+            },
             "mark": "icon",
             "symbol": "waiting",
             "text": "Compacts by itself at 500k",
@@ -116,6 +124,10 @@
         "question": {
           "heading": "Context at 302k",
           "progress": {
+            "close": {
+              "help": "Close (what you chose goes on without it)",
+              "label": "Close"
+            },
             "mark": "icon",
             "symbol": "success",
             "text": "Asked it to save, then it compacts",

@@ -161,6 +161,8 @@ public sealed record Progress
     public string? Symbol { get; init; }
     public string? Tone { get; init; }
     public required string Text { get; init; }
+    /// <summary>✕, which closes it early: what you chose goes on.</summary>
+    public required Button Close { get; init; }
 }
 
 /// <summary>A short message that closes by itself (the program closes it), or with its ✕.</summary>

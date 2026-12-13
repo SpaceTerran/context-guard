@@ -242,10 +242,11 @@ public final class Feed {
                 compact: Board.Action(label: Words.Popup.compact, help: Words.Popup.compactHelp(config.message)))
         } else {
             let text = progress.text(info)
+            let close = Board.Action(label: Words.Popup.close, help: Words.Popup.closeProgressHelp)
             switch progress.mark {
-            case .working: question.progress = Board.Progress(mark: "working", symbol: nil, tone: nil, text: text)
-            case .icon(let symbol, let tone): question.progress = Board.Progress(mark: "icon", symbol: symbol, tone: tone, text: text)
-            case .none: question.progress = Board.Progress(mark: "none", symbol: nil, tone: nil, text: text)
+            case .working: question.progress = Board.Progress(mark: "working", symbol: nil, tone: nil, text: text, close: close)
+            case .icon(let symbol, let tone): question.progress = Board.Progress(mark: "icon", symbol: symbol, tone: tone, text: text, close: close)
+            case .none: question.progress = Board.Progress(mark: "none", symbol: nil, tone: nil, text: text, close: close)
             }
         }
         return Board.Popup(key: key, question: question, notice: nil)
