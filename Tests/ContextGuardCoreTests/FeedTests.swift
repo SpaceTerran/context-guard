@@ -116,7 +116,8 @@ final class FeedTests: XCTestCase {
         XCTAssertEqual(answer.action, .yes)
         XCTAssertEqual(answer.source, .popup)
         let progress = try XCTUnwrap(feed.board(now: fx.at(2)).popups.first?.question?.progress)
-        XCTAssertEqual(progress, Board.Progress(mark: "icon", symbol: .waiting, tone: .muted, text: "Asks it to save when it next runs"))
+        XCTAssertEqual(progress, Board.Progress(mark: "icon", symbol: .waiting, tone: .muted, text: "Asks it to save when it next runs",
+                                                close: Board.Action(label: "Close", help: Words.Popup.closeProgressHelp)))
         XCTAssertNil(feed.board(now: fx.at(2)).popups.first?.question?.ask)
 
         let wake = try XCTUnwrap(feed.nextWake(now: fx.at(2)))
@@ -131,7 +132,19 @@ final class FeedTests: XCTestCase {
         let feed = started()
         _ = feed.handle(#"{"do":"answer","session":"\#(id)","action":"yes","source":"popup"}"#, now: t0)
         XCTAssertEqual(feed.board(now: t0).popups.first?.question?.progress,
-                       Board.Progress(mark: "working", symbol: nil, tone: nil, text: "Asking it to save at its next step…"))
+                       Board.Progress(mark: "working", symbol: nil, tone: nil, text: "Asking it to save at its next step…",
+                                      close: Board.Action(label: "Close", help: Words.Popup.closeProgressHelp)))
+    }
+
+    func testTheCrossClosesAnAnsweredPopupEarly() throws {
+        let id = try fx.session(1, status: "busy")
+        let feed = started()
+        _ = feed.handle(#"{"do":"answer","session":"\#(id)","action":"yes","source":"popup"}"#, now: t0)
+        XCTAssertNotNil(feed.board(now: t0).popups.first?.question?.progress)
+        _ = feed.handle(#"{"do":"hide","session":"\#(id)"}"#, now: fx.at(1))
+        XCTAssertEqual(feed.board(now: fx.at(1)).popups, [], "closed before its 45 s are up")
+        XCTAssertEqual(feed.refresh(now: fx.at(2)), [], "and it stays closed")
+        XCTAssertEqual(Answer.load(id, fx.paths)?.action, .yes, "what you chose goes on")
     }
 
     func testCompactNowFromTheMenu() throws {

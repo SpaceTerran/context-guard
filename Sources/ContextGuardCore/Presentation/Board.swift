@@ -160,6 +160,8 @@ public struct Board: Encodable, Equatable, Sendable {
         public var symbol: Symbol?
         public var tone: Tone?
         public var text: String
+        /// ✕, which closes it early: what you chose goes on.
+        public var close: Action
     }
 
     /// A short message that closes by itself (`context-guard ui` closes it), or with its ✕.

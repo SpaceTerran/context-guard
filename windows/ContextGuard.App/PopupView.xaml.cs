@@ -52,8 +52,10 @@ public sealed partial class PopupView : UserControl
         Line(q.Title, lines: 1, "Title");
         Small(q.Subtitle, "Subtitle");
         Show(CaptionText, null);
-        // Hiding a question that's about to compact by itself would hide that: no ✕ while it counts down.
-        Close(q.Ask?.Hide?.Label, q.Ask?.Hide?.Help);
+        // Hiding a question that's about to compact by itself would hide that: no ✕ while it counts down. Once it's
+        // answered, ✕ closes it early.
+        var cross = q.Ask is { } asking ? asking.Hide : q.Progress?.Close;
+        Close(cross?.Label, cross?.Help);
 
         var ask = q.Ask;
         AskPart.Visibility = Answers.Visibility = ask is null ? Visibility.Collapsed : Visibility.Visible;
@@ -153,7 +155,7 @@ public sealed partial class PopupView : UserControl
 
     void OnTurnOff(object sender, RoutedEventArgs e) => Acted?.Invoke(Feed.Intent.TurnOff());
 
-    /// <summary>✕: a question hides until it asks again; a notice closes.</summary>
+    /// <summary>✕: a question hides until it asks again (once answered, it closes early); a notice closes.</summary>
     void OnClose(object sender, RoutedEventArgs e) =>
         Acted?.Invoke(popup.Question is { } q ? Feed.Intent.Hide(q.Session) : Feed.Intent.Close(popup.Key));
 }
