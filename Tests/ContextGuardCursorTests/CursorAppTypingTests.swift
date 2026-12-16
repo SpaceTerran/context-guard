@@ -60,4 +60,21 @@ final class CursorAppTypingTests: XCTestCase {
         XCTAssertFalse(CursorAppTyping.isTab(of: id, dom: "tab-editor-panel-group-stable-diff"))
         XCTAssertFalse(CursorAppTyping.isTab(of: "", dom: "tab-project-conversations-"))
     }
+
+    /// Which chat a sidebar row or a search result opened is told by the tab that came up.
+    func testTellsWhichChatTheAgentsWindowShows() {
+        let id = "5c100b07-c658-48df-b16c-9316422ab595"
+        XCTAssertEqual(CursorAppTyping.chat(ofTab: "tab-project-conversations-" + id), id)
+        XCTAssertEqual(CursorAppTyping.chat(ofTab: "tab-project-conversations-bc-" + id), "bc-" + id, "a cloud agent's")
+        XCTAssertNil(CursorAppTyping.chat(ofTab: "tab-editor-panel-group-stable-diff"))
+        XCTAssertNil(CursorAppTyping.chat(ofTab: "tabpanel-project-conversations-" + id))
+        XCTAssertNil(CursorAppTyping.chat(ofTab: "tab-project-conversations-"))
+        XCTAssertNil(CursorAppTyping.chat(ofTab: ""))
+    }
+
+    /// Grok Build and a Cursor left beside it have one bundle id: opening by it can start the other.
+    func testAnAppIsBroughtForwardByWhereItIs() {
+        let app = URL(fileURLWithPath: "/Applications/Grok Build.app", isDirectory: true)
+        XCTAssertEqual(CursorAppTyping.openArguments(app), ["-a", "/Applications/Grok Build.app"])
+    }
 }
