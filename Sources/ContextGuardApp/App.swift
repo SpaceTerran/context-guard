@@ -19,7 +19,7 @@ struct ContextGuardApp: App {
                 try LoginItem.set(args[i + 1] == "on")
                 exit(0)
             } catch {
-                FileHandle.standardError.write(Data("couldn't change the login item: \(error.localizedDescription)\n".utf8))
+                try? FileHandle.standardError.write(contentsOf: Data("couldn't change the login item: \(error.localizedDescription)\n".utf8))
                 exit(1)
             }
         }

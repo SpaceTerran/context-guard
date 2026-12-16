@@ -11,7 +11,8 @@ import Foundation
 /// behind another tab is brought to the front of its group for that, and the tab you had there comes
 /// back after; a minimized window goes back to the Dock. Never types over a draft, never types while
 /// you're using the computer or the screen is locked, and never into a chat that shares its name with
-/// another one Cursor lists (the screen can't tell them apart).
+/// another one Cursor lists (the screen can't tell them apart). A `/summarize` alone in the box is an
+/// earlier try's (or one you left there to compact): it's cleared, not kept as a draft.
 struct CursorAppTyping: Sendable {
     /// You've used no keyboard or mouse for this long.
     var idleNeeded: TimeInterval = 10
@@ -29,7 +30,7 @@ struct CursorAppTyping: Sendable {
     func reach(_ chat: CursorChatRef) -> TypingReach {
         guard AXIsProcessTrusted(), let name = chat.name, !name.isEmpty else { return .never }
         guard !locked(), idle() >= idleNeeded else { return .notNow }
-        return Session(pid: chat.pid).locate(chat: name, namesakes: others(chat, name)) != nil ? .ready : .notShown
+        return Session(pid: chat.pid).locate(chat: name, id: chat.id, namesakes: others(chat, name)) != nil ? .ready : .notShown
     }
 
     /// The other chats Cursor lists under this one's name, counted when asked.
@@ -37,14 +38,40 @@ struct CursorAppTyping: Sendable {
         { namesakes(chat.id, name) }
     }
 
+    /// Cursor's command to summarize a chat.
+    static let summarize = "/summarize"
+
     func compact(_ chat: CursorChatRef, started: @escaping @Sendable () -> Bool,
                  continueText: @escaping @Sendable () -> String?) -> CursorTypingResult {
         drive(chat) { s in
-            guard s.type("/summarize", chunk: 1), s.boxValue() == "/summarize", s.windowShows("Summarize the conversation") else {
-                s.clearBox(typed: "/summarize")
+            // In one key event: the Agents window's slash menu takes focus from the box as soon as the
+            // `/` opens it, and keys typed after that go to the menu, not the box.
+            guard s.type(Self.summarize), s.boxValue() == Self.summarize, let offer = s.summarizeOffered() else {
+                s.clearBox(typed: Self.summarize)
                 return .failed("Cursor didn't offer its Summarize command")
             }
-            s.key(Keys.returnKey)
+            // Return picks it: in the box, or on the menu's entry where the menu holds focus.
+            if case .entry(let entry) = offer { s.entry = entry }
+            guard s.key(Keys.returnKey) else {
+                s.clearBox(typed: Self.summarize)
+                return .failed("Cursor didn't let Summarize be picked")
+            }
+            s.entry = nil
+            // Editor windows start summarizing on that Return and empty the box. The Agents window's
+            // menu only completes the command ("/summarize " in the box, which has focus again):
+            // Return sends it.
+            switch s.afterPick(started: started) {
+            case .sent:
+                break
+            case .completed:
+                guard s.key(Keys.returnKey) else {
+                    s.clearBox(typed: Self.summarize)
+                    return .failed("Cursor didn't let Summarize be sent")
+                }
+            case .unclear:
+                s.clearBox(typed: Self.summarize)
+                return .failed("Cursor didn't take the Summarize command")
+            }
             let deadline = Date().addingTimeInterval(startWait)
             while !started() {
                 guard Date() < deadline else { return .failed("Cursor didn't start summarizing") }
@@ -53,11 +80,10 @@ struct CursorAppTyping: Sendable {
             guard let text = continueText().map(CursorTerminalTyping.oneLine), !text.isEmpty else { return .compacted(continued: false) }
             // Cursor holds it until the summary is done.
             usleep(300_000)
-            guard s.boxValue() == "", s.type(text), s.boxValue() == text else {
+            guard s.boxValue() == "", s.type(text), s.boxValue() == text, s.key(Keys.returnKey) else {
                 s.clearBox(typed: text)
                 return .compacted(continued: false)
             }
-            s.key(Keys.returnKey)
             return .compacted(continued: true)
         }
     }
@@ -65,11 +91,10 @@ struct CursorAppTyping: Sendable {
     func send(_ chat: CursorChatRef, text: String) -> CursorTypingResult {
         let line = CursorTerminalTyping.oneLine(text)
         return drive(chat) { s in
-            guard s.type(line), s.boxValue() == line else {
+            guard s.type(line), s.boxValue() == line, s.key(Keys.returnKey) else {
                 s.clearBox(typed: line)
                 return .failed("the text didn't land in Cursor's prompt box")
             }
-            s.key(Keys.returnKey)
             return .sent
         }
     }
@@ -83,10 +108,10 @@ struct CursorAppTyping: Sendable {
         guard let name = chat.name, !name.isEmpty else { return .failed("the chat has no name yet") }
         guard let cursor = NSRunningApplication(processIdentifier: chat.pid) else { return .failed("Cursor isn't running") }
         let s = Session(pid: chat.pid, idle: idle)
-        guard let place = s.locate(chat: name, namesakes: others(chat, name)) else { return .notNow("the chat isn't open in Cursor") }
+        guard let place = s.locate(chat: name, id: chat.id, namesakes: others(chat, name)) else { return .notNow("the chat isn't open in Cursor") }
         if case .shown(_, let box) = place {
             s.box = box
-            guard s.boxValue() == "" else { return .draft }
+            guard Self.emptyOrLeftover(s.boxValue()) else { return .draft }
         }
 
         let previous = Self.frontApp()
@@ -109,14 +134,14 @@ struct CursorAppTyping: Sendable {
             tabBack = before
             let deadline = Date().addingTimeInterval(3)
             while true {
-                if case .shown(let w, let box)? = s.locate(chat: name, namesakes: others(chat, name)), CFEqual(w, window) {
+                if case .shown(let w, let box)? = s.locate(chat: name, id: chat.id, namesakes: others(chat, name)), CFEqual(w, window) {
                     s.box = box
                     break
                 }
                 guard Date() < deadline else { return .failed("Cursor didn't show the chat when its tab was picked") }
                 usleep(150_000)
             }
-            guard s.boxValue() == "" else { return .draft }
+            guard Self.emptyOrLeftover(s.boxValue()) else { return .draft }
         }
         guard let box = s.box else { return .failed("the chat's prompt box wasn't found") }
         AXUIElementSetAttributeValue(box, kAXFocusedAttribute as CFString, kCFBooleanTrue)
@@ -128,10 +153,38 @@ struct CursorAppTyping: Sendable {
             AXUIElementSetAttributeValue(box, kAXFocusedAttribute as CFString, kCFBooleanTrue)
         }
         // Looked at again now it's in front: you may have typed in it a moment ago.
+        if s.boxValue() == Self.summarize { s.clearBox(typed: Self.summarize) }
         guard s.boxValue() == "" else { return .draft }
         let result = body(s)
         if s.interrupted, case .failed = result { return .notNow("you started using the computer") }
         return result
+    }
+
+    /// Whether an element's DOM id names the chat's tab in the Agents window
+    /// ("tab-project-conversations-<chat id>").
+    static func isTab(of chat: String, dom: String) -> Bool {
+        Paths.isValidSessionID(chat) && dom.hasPrefix("tab-") && dom.hasSuffix("-" + chat)
+    }
+
+    /// The box is empty, or holds only `/summarize`: left by an earlier try that couldn't pick it (or
+    /// by you, to compact), so it's cleared rather than kept as a draft.
+    static func emptyOrLeftover(_ value: String?) -> Bool {
+        value == "" || value == summarize
+    }
+
+    /// Whether a slash menu entry names Cursor's Summarize command: its name first (the Agents window:
+    /// "summarize Summarize this conversation"), or its description in either wording ("Summarize the
+    /// conversation" in editor windows, "Summarize this conversation" in newer ones).
+    static func namesSummarize(_ text: String) -> Bool {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let name = t.hasPrefix("/") ? String(t.dropFirst()) : t
+        return name == "summarize" || name.hasPrefix("summarize ") || describesSummarize(text)
+    }
+
+    /// The command's description, as Cursor's slash menus have worded it.
+    static func describesSummarize(_ text: String) -> Bool {
+        let t = text.lowercased()
+        return t.contains("summarize the conversation") || t.contains("summarize this conversation")
     }
 
     /// The app whose window is on top of the screen. Asked of the window server each time:
@@ -189,7 +242,27 @@ struct CursorAppTyping: Sendable {
     enum Keys {
         static let returnKey: CGKeyCode = 36
         static let delete: CGKeyCode = 51
+        static let escape: CGKeyCode = 53
         static let a: CGKeyCode = 0
+    }
+
+    /// How Cursor offers Summarize once `/summarize` is typed.
+    enum SummarizeOffer {
+        /// Its slash menu's entry, which takes focus from the box while the menu is open in the Agents
+        /// window: Return picks it there.
+        case entry(AXUIElement)
+        /// Its description shows and the box keeps focus (editor windows): Return in the box picks it.
+        case shown
+    }
+
+    /// What Return on the Summarize entry did.
+    enum Picked {
+        /// Cursor took the command: summarizing began, or the box emptied (editor windows).
+        case sent
+        /// It's completed in the box ("/summarize "), not sent (the Agents window).
+        case completed
+        /// Something else: the box holds other text, or lost focus.
+        case unclear
     }
 
     /// Cursor's Accessibility tree, and key events posted to Cursor only.
@@ -197,9 +270,15 @@ struct CursorAppTyping: Sendable {
         let pid: pid_t
         let app: AXUIElement
         var box: AXUIElement?
+        /// The Summarize entry of the box's slash menu, while Return is due to pick it: it may hold
+        /// focus in the box's place.
+        var entry: AXUIElement?
         /// You touched the keyboard or mouse after typing began: it stops there.
         private(set) var interrupted = false
-        private let began = Date()
+        /// When Context Guard last posted a key, or this began. macOS counts the first key a process
+        /// posts as input (backdated a little, and seen up to a second later): only input after the
+        /// last key is yours.
+        private var lastKey = Date()
         private let source = CGEventSource(stateID: .privateState)
         private let idle: () -> TimeInterval
 
@@ -211,18 +290,23 @@ struct CursorAppTyping: Sendable {
             AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
         }
 
-        /// Where the chat is open in this screen's Cursor windows: on screen, the Agents window's
+        /// Where the chat is open in this screen's Cursor windows: on screen, its tab in the Agents
+        /// window (which carries the chat's id: the box is in the same panel), the Agents window's
         /// panel for it (a group named after it, holding the box) or its selected tab in an editor
         /// window (described "<name>, Chat Editors…"; the box is in the same editor group); or its
-        /// editor tab behind another one. On screen comes first, then the front window; which one of
-        /// these is the chat is `pick`'s. A window on another desktop isn't in Cursor's windows.
-        func locate(chat name: String, namesakes: () -> Int?) -> Place? {
+        /// tab behind another one. On screen comes first, then the front window. A place found by the
+        /// chat's id is surely the chat; which of those found by its name is the chat is `pick`'s. A
+        /// window on another desktop isn't in Cursor's windows.
+        func locate(chat name: String, id: String, namesakes: () -> Int?) -> Place? {
             var shown: [Place] = []
             var behind: [Place] = []
+            var exactShown: [Place] = []
+            var exactBehind: [Place] = []
             for window in windows() {
                 var boxes: [AXUIElement] = []
                 var groups: [AXUIElement] = []
                 var tabs: [AXUIElement] = []
+                var exactTabs: [AXUIElement] = []
                 var seen = 0
                 func walk(_ e: AXUIElement, _ depth: Int) {
                     seen += 1
@@ -233,6 +317,12 @@ struct CursorAppTyping: Sendable {
                     case "AXTextArea" where Self.label(e).hasPrefix("Prompt"):
                         boxes.append(e)
                         return
+                    case "AXRadioButton" where CursorAppTyping.isTab(of: id, dom: Self.string(e, "AXDOMIdentifier")):
+                        if Self.selected(e) {
+                            exactTabs.append(e)
+                        } else {
+                            exactBehind.append(.tab(window: window, tab: e))
+                        }
                     case "AXGroup" where title == name || desc == name:
                         groups.append(e)
                     case "AXRadioButton" where title == name || desc == name || desc.hasPrefix(name + ", Chat Editors"):
@@ -254,25 +344,32 @@ struct CursorAppTyping: Sendable {
                 func holding(_ a: AXUIElement) -> [AXUIElement] {
                     chains.filter { $0.up.contains { CFEqual($0, a) } }.map(\.box)
                 }
-                func add(_ box: AXUIElement) {
-                    guard !shown.contains(where: { if case .shown(_, let b) = $0 { return CFEqual(b, box) }; return false }) else { return }
-                    shown.append(.shown(window: window, box: box))
+                func add(_ box: AXUIElement, to places: inout [Place]) {
+                    guard !places.contains(where: { if case .shown(_, let b) = $0 { return CFEqual(b, box) }; return false }) else { return }
+                    places.append(.shown(window: window, box: box))
+                }
+                /// The box in the nearest part enclosing a selected tab that has one.
+                func box(beside tab: AXUIElement) -> AXUIElement? {
+                    for a in Self.ancestors(tab).prefix(12) {
+                        let inside = holding(a)
+                        if inside.isEmpty { continue }
+                        return inside.count == 1 ? inside[0] : nil
+                    }
+                    return nil
+                }
+                for t in exactTabs {
+                    if let b = box(beside: t) { add(b, to: &exactShown) }
                 }
                 // A group named after the chat must hold the box itself (a tab's label is a group too).
                 for g in groups {
                     let inside = holding(g)
-                    if inside.count == 1 { add(inside[0]) }
+                    if inside.count == 1 { add(inside[0], to: &shown) }
                 }
-                // A selected tab: the box in the nearest enclosing part that has one.
                 for t in tabs {
-                    for a in Self.ancestors(t).prefix(12) {
-                        let inside = holding(a)
-                        if inside.isEmpty { continue }
-                        if inside.count == 1 { add(inside[0]) }
-                        break
-                    }
+                    if let b = box(beside: t) { add(b, to: &shown) }
                 }
             }
+            if let exact = (exactShown + exactBehind).first { return exact }
             return Self.pick(shown + behind, namesakes: namesakes)
         }
 
@@ -311,19 +408,38 @@ struct CursorAppTyping: Sendable {
             return Self.string(box, kAXValueAttribute).trimmingCharacters(in: .whitespacesAndNewlines)
         }
 
-        /// Whether the focused window shows `text` anywhere (the slash menu's entry).
-        func windowShows(_ text: String) -> Bool {
+        /// How the focused window offers Summarize, if it does: an entry of a slash menu that names the
+        /// command, or its description somewhere outside the chat's transcript (which can quote it).
+        func summarizeOffered() -> SummarizeOffer? {
             usleep(400_000)
-            guard let window = Self.attr(app, kAXFocusedWindowAttribute).map({ $0 as! AXUIElement }) else { return false }
+            guard let window = Self.attr(app, kAXFocusedWindowAttribute).map({ $0 as! AXUIElement }) else { return nil }
             var seen = 0
-            func walk(_ e: AXUIElement, _ depth: Int) -> Bool {
+            var shown = false
+            func walk(_ e: AXUIElement, _ depth: Int) -> AXUIElement? {
                 seen += 1
-                guard seen < 8_000, depth < 80 else { return false }
-                if Self.label(e).contains(text) || Self.string(e, kAXValueAttribute).prefix(400).contains(text) { return true }
-                for k in Self.children(e) where walk(k, depth + 1) { return true }
-                return false
+                guard seen < 8_000, depth < 80 else { return nil }
+                if Self.string(e, kAXTitleAttribute) == "Chat transcript" || Self.string(e, kAXDescriptionAttribute) == "Chat transcript" {
+                    return nil
+                }
+                let text = [Self.label(e), String(Self.string(e, kAXValueAttribute).prefix(400))]
+                if Self.string(e, kAXRoleAttribute) == "AXMenuItem", text.contains(where: CursorAppTyping.namesSummarize) { return e }
+                if text.contains(where: CursorAppTyping.describesSummarize) { shown = true }
+                for k in Self.children(e) { if let found = walk(k, depth + 1) { return found } }
+                return nil
             }
-            return walk(window, 0)
+            if let entry = walk(window, 0) { return .entry(entry) }
+            return shown ? .shown : nil
+        }
+
+        /// What Return on the Summarize entry did, once Cursor has had a moment: sent it (summarizing
+        /// began, or the box emptied), or completed the command in the box, which has focus again.
+        func afterPick(started: () -> Bool, wait: TimeInterval = 1.5) -> Picked {
+            let deadline = Date().addingTimeInterval(wait)
+            while Date() < deadline {
+                if started() || boxValue() == "" { return .sent }
+                usleep(100_000)
+            }
+            return boxValue() == CursorAppTyping.summarize && stillHere() ? .completed : .unclear
         }
 
         /// Types `text`, `chunk` characters per key event. Only while Cursor is in front and the box
@@ -333,33 +449,50 @@ struct CursorAppTyping: Sendable {
             guard stillHere() else { return false }
             var units = Array(text.utf16)[...]
             while !units.isEmpty {
+                guard untouched() else { return false }
                 let piece = Array(units.prefix(chunk))
                 units = units.dropFirst(piece.count)
                 for down in [true, false] {
                     guard let ev = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: down) else { return false }
                     ev.keyboardSetUnicodeString(stringLength: piece.count, unicodeString: piece)
                     ev.postToPid(pid)
+                    lastKey = Date()
                     usleep(12_000)
                 }
             }
             usleep(300_000)
-            return stillHere()
+            // A slash menu the text opened may hold focus now: the box still has the text.
+            return untouched() && (inFront() || menuHasFocus())
         }
 
-        func key(_ code: CGKeyCode, flags: CGEventFlags = [], evenIfYouAreBack: Bool = false) {
-            guard evenIfYouAreBack ? inFront() : stillHere() else { return }
+        /// Posts the key if it would reach the box (or the entry due to be picked): false if not.
+        @discardableResult
+        func key(_ code: CGKeyCode, flags: CGEventFlags = [], evenIfYouAreBack: Bool = false) -> Bool {
+            guard evenIfYouAreBack ? inFront() : stillHere() else { return false }
+            post(code, flags: flags)
+            return true
+        }
+
+        private func post(_ code: CGKeyCode, flags: CGEventFlags = []) {
             for down in [true, false] {
                 guard let ev = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down) else { continue }
                 ev.flags = flags
                 ev.postToPid(pid)
+                lastKey = Date()
                 usleep(12_000)
             }
         }
 
         /// Takes back what Context Guard typed (the box was empty before it did), but only while the
-        /// box holds nothing else: what you typed stays.
+        /// box holds nothing else: what you typed stays. A slash menu holding focus is closed first
+        /// (Escape), which gives the box focus back.
         func clearBox(typed: String) {
             guard let v = boxValue(), !v.isEmpty, typed.hasPrefix(v) else { return }
+            entry = nil
+            if menuHasFocus() {
+                post(Keys.escape)
+                usleep(200_000)
+            }
             key(Keys.a, flags: .maskCommand, evenIfYouAreBack: true)
             usleep(100_000)
             guard boxValue().map({ typed.hasPrefix($0) }) == true else { return }
@@ -367,11 +500,22 @@ struct CursorAppTyping: Sendable {
             usleep(200_000)
         }
 
-        /// Cursor is in front and the box has focus. Both asked of Cursor itself.
+        /// Cursor is in front and the box has focus, or the Summarize entry due to be picked does. Both
+        /// asked of Cursor itself.
         func inFront() -> Bool {
             guard (Self.attr(app, kAXFrontmostAttribute) as? Bool) == true, let box,
                   let focused = Self.attr(app, kAXFocusedUIElementAttribute) else { return false }
-            return CFEqual(focused, box)
+            return CFEqual(focused, box) || entry.map { CFEqual(focused, $0) } == true
+        }
+
+        /// Cursor is in front, and an entry of a menu in the box's window has focus: a slash menu the
+        /// box opened (Cursor's other menus close once it loses focus, as it does to Context Guard).
+        func menuHasFocus() -> Bool {
+            guard (Self.attr(app, kAXFrontmostAttribute) as? Bool) == true, let box,
+                  let focused = Self.attr(app, kAXFocusedUIElementAttribute).map({ $0 as! AXUIElement }),
+                  Self.string(focused, kAXRoleAttribute) == "AXMenuItem",
+                  let mine = Self.attr(box, kAXWindowAttribute), let its = Self.attr(focused, kAXWindowAttribute) else { return false }
+            return CFEqual(mine, its)
         }
 
         /// Cursor is in front, the box has focus and you haven't touched anything since this began:
@@ -380,9 +524,10 @@ struct CursorAppTyping: Sendable {
             return untouched() && inFront()
         }
 
-        /// You haven't touched the keyboard or mouse since this began.
+        /// You haven't touched the keyboard or mouse since this began: asked before each key, so input
+        /// between two of Context Guard's keys isn't taken for its own.
         func untouched() -> Bool {
-            if idle() + 0.25 < Date().timeIntervalSince(began) { interrupted = true }
+            if idle() + 0.1 < Date().timeIntervalSince(lastKey) { interrupted = true }
             return !interrupted
         }
 

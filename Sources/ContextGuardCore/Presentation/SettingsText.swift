@@ -189,20 +189,22 @@ public enum SettingsText {
         }
     }
 
-    /// Cursor's typing row: in the Cursor app, Context Guard types `/summarize` with Cursor's own
-    /// Accessibility permission. Whether Cursor has it is seen by its hooks, so it isn't known
-    /// until a chat runs in the app.
-    public static func cursorTyping(_ allowed: Bool?) -> StatusLine {
+    /// Cursor's typing row: in the Cursor app, Context Guard types `/summarize` with the app's own
+    /// Accessibility permission. Whether the app has it is seen by its hooks, so it isn't known
+    /// until a chat runs in the app. `app` is the app's name as System Settings lists it ("Grok
+    /// Build" from 3.35, "Cursor" before).
+    public static func cursorTyping(_ allowed: Bool?, app: String) -> StatusLine {
         switch allowed {
-        case true?: return StatusLine(text: "Cursor's Accessibility", symbol: .success, tone: .success)
-        case false?: return StatusLine(text: "Cursor needs Accessibility", symbol: .warning, tone: .warning)
+        case true?: return StatusLine(text: "\(app)'s Accessibility", symbol: .success, tone: .success)
+        case false?: return StatusLine(text: "\(app) needs Accessibility", symbol: .warning, tone: .warning)
         case nil: return StatusLine(text: "Seen when a chat runs in the app", symbol: .waiting, tone: .muted)
         }
     }
 
-    /// Under Cursor's typing row while Cursor doesn't have the permission.
-    public static let cursorAccessibilityNote =
-        "Turn on Cursor in System Settings › Privacy & Security › Accessibility. Until then, a notice asks you to type /summarize in the chat yourself."
+    /// Under Cursor's typing row while the app doesn't have the permission.
+    public static func cursorAccessibilityNote(app: String) -> String {
+        "Turn on \(app) in System Settings › Privacy & Security › Accessibility. Until then, a notice asks you to type /summarize in the chat yourself."
+    }
 
     /// Cursor's judge row: Cursor's Auto model, through the Cursor CLI and your Cursor sign-in.
     public static func cursorJudge(cliFound: Bool) -> StatusLine {

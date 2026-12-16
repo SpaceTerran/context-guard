@@ -114,6 +114,10 @@ final class CursorIdentifyTests: XCTestCase {
         // A chat in neither store (a `-p` run before it saved anything), and nonsense.
         XCTAssertNil(identify.look(input("11111111-2222-3333-4444-555555555555"), environment: Self.app, hookPid: 21600).surface)
         XCTAssertNil(identify.look(input("../../etc"), environment: Self.app, hookPid: 21600).surface)
+        // A chat Grok's agent host runs (the beta Agents window), though the app's store still has it.
+        var moved = input(CursorAppStoreTests.chat)
+        moved.cursorVersion = CursorHookInput.agentHost
+        XCTAssertEqual(identify.look(moved, environment: Self.app, hookPid: 21600), CursorChatLook(surface: nil))
     }
 
     func testTerminal() {

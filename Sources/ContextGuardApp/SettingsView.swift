@@ -82,6 +82,8 @@ struct SettingsView: View {
     private let codexLinkInstalled: Bool
     private let cursorHooksInstalled: Bool
     private let cursorCLIFound: Bool
+    /// The Cursor app's name as System Settings lists it ("Grok Build" from 3.35).
+    private let cursorAppName: String
 
     static let width: CGFloat = 600
     /// Both message boxes: five lines before they scroll.
@@ -96,6 +98,7 @@ struct SettingsView: View {
         codexLinkInstalled = CodexLinkInstall.isInstalled(model.paths)
         cursorHooksInstalled = CursorHookSetup.isInstalled()
         cursorCLIFound = CursorAutoJudge.cliFound()
+        cursorAppName = CursorApp.name()
     }
 
     private var tabs: [SettingsTab] { SettingsTab.shown(showsCodex: model.showsCodex, showsCursor: model.showsCursor) }
@@ -213,11 +216,11 @@ struct SettingsView: View {
             Row(label: Words.Settings.hooks) { StatusLabel(SettingsText.installed(cursorHooksInstalled)) }
                 .help(Words.Settings.cursorHooksHelp)
             Rule()
-            Row(label: Words.Settings.typing) { StatusLabel(SettingsText.cursorTyping(canType)) }
+            Row(label: Words.Settings.typing) { StatusLabel(SettingsText.cursorTyping(canType, app: cursorAppName)) }
                 .help(Words.Settings.typingHelp)
             if canType == false {
                 Rule()
-                cardNote(SettingsText.cursorAccessibilityNote, color: Theme.warning)
+                cardNote(SettingsText.cursorAccessibilityNote(app: cursorAppName), color: Theme.warning)
             }
             Rule()
             Row(label: Words.Settings.judge) { StatusLabel(SettingsText.cursorJudge(cliFound: cursorCLIFound)) }

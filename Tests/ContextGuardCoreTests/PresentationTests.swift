@@ -417,9 +417,12 @@ final class PresentationTests: XCTestCase {
     }
 
     func testCursorsRows() {
-        XCTAssertEqual(SettingsText.cursorTyping(true), StatusLine(text: "Cursor's Accessibility", symbol: .success, tone: .success))
-        XCTAssertEqual(SettingsText.cursorTyping(false), StatusLine(text: "Cursor needs Accessibility", symbol: .warning, tone: .warning))
-        XCTAssertEqual(SettingsText.cursorTyping(nil).tone, .muted)
+        XCTAssertEqual(SettingsText.cursorTyping(true, app: "Cursor"), StatusLine(text: "Cursor's Accessibility", symbol: .success, tone: .success))
+        XCTAssertEqual(SettingsText.cursorTyping(false, app: "Cursor"), StatusLine(text: "Cursor needs Accessibility", symbol: .warning, tone: .warning))
+        XCTAssertEqual(SettingsText.cursorTyping(nil, app: "Cursor").tone, .muted)
+        // From 3.35 the app is Grok Build, and System Settings lists it by that name.
+        XCTAssertEqual(SettingsText.cursorTyping(false, app: "Grok Build"), StatusLine(text: "Grok Build needs Accessibility", symbol: .warning, tone: .warning))
+        XCTAssertTrue(SettingsText.cursorAccessibilityNote(app: "Grok Build").hasPrefix("Turn on Grok Build in System Settings › Privacy & Security › Accessibility."))
         XCTAssertEqual(SettingsText.cursorJudge(cliFound: true), StatusLine(text: "Auto", symbol: .success, tone: .success))
         XCTAssertEqual(SettingsText.cursorJudge(cliFound: false), StatusLine(text: "Needs the Cursor CLI", symbol: .warning, tone: .warning))
         XCTAssertEqual(SettingsText.signInNote(.cursor), "No API key: the judge uses your Cursor sign-in.")
