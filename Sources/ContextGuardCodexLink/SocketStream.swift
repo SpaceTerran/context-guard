@@ -194,7 +194,10 @@ public final class SocketStream: @unchecked Sendable {
     }
 
     /// Windows doesn't wake a `recv` that's already waiting when its socket is shut down, so it's
-    /// cancelled, again until it has returned: one may have been about to start.
+    /// cancelled, again until it has returned: one may have been about to start. This comes before
+    /// sending is shut down: a shutdown that lands while the `recv` is being cancelled sometimes
+    /// never reaches the other end, which then waits for the end of the stream until the socket
+    /// is closed (7 and 17 of 300 closes on a Windows 11 build machine).
     private func cancelReads() {
         let deadline = Date().addingTimeInterval(1)
         while true {
@@ -238,10 +241,16 @@ public final class SocketStream: @unchecked Sendable {
             return
         }
         isEnded = true
+        #if os(Windows)
+        lock.unlock()
+        // The read first, then sending: see `cancelReads()`.
+        cancelReads()
+        lock.lock()
+        if !isClosed { Self.shutdownNative(native) }
+        lock.unlock()
+        #else
         Self.shutdownNative(native)
         lock.unlock()
-        #if os(Windows)
-        cancelReads()
         #endif
     }
 
@@ -253,10 +262,13 @@ public final class SocketStream: @unchecked Sendable {
         }
         isClosed = true
         isEnded = true
+        #if os(Windows)
+        lock.unlock()
+        cancelReads()
+        Self.shutdownNative(native)
+        #else
         Self.shutdownNative(native)
         lock.unlock()
-        #if os(Windows)
-        cancelReads()
         #endif
         Self.closeNative(native)
     }

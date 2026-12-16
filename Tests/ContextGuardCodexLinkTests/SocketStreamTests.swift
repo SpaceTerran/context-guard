@@ -35,6 +35,25 @@ final class SocketStreamTests: XCTestCase {
         XCTAssertEqual(try b.read(), Data(), "the other end sees the end of the stream")
     }
 
+    /// A shutdown while this end's own read waits still reaches the other end. On Windows it once
+    /// sometimes didn't (a few closes in a hundred), so it's tried a number of times.
+    func testTheOtherEndSeesTheEndWhileAReadWaits() throws {
+        for round in 0..<50 {
+            let (a, b) = try SocketStream.pair()
+            b.setTimeouts(read: 2, write: 1)
+            let ended = DispatchSemaphore(value: 0)
+            DispatchQueue.global().async {
+                _ = try? a.read()
+                ended.signal()
+            }
+            Thread.sleep(forTimeInterval: 0.02)
+            a.shutdown()
+            XCTAssertEqual(try b.read(), Data(), "round \(round): the other end sees the end of the stream")
+            XCTAssertEqual(ended.wait(timeout: .now() + 2), .success, "round \(round): the waiting read ended")
+            a.close()
+        }
+    }
+
     func testAReadGivesUpAfterItsTimeout() throws {
         let (a, b) = try SocketStream.pair()
         a.setTimeouts(read: 0.2, write: 1)
