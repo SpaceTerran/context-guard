@@ -574,8 +574,14 @@ public struct CursorRunner: Sendable {
             var look = SessionLook(activity: .idle, quiet: true)
             look.draft = snap.cursorChat?.draftAt.map { now.timeIntervalSince($0) < Self.draftRecheck } ?? false
             // Asked only when typing is next: finding the chat on screen takes a moment.
+            var turnToType: FileLock?
+            defer { turnToType?.release() }
             if let f = snap.followUp, f.verdict == .ready || f.stage == .continuing {
-                if now < lookForChatAt {
+                // One chat at a time in the app: typing into two at once takes Cursor's focus from both.
+                if chat.surface == .app { turnToType = FileLock.acquire(paths.typingLock, timeout: 0) }
+                if chat.surface == .app, turnToType == nil {
+                    look.typing = .notNow
+                } else if now < lookForChatAt {
                     look.typing = .notShown
                 } else {
                     look.typing = typing.reach(chat)

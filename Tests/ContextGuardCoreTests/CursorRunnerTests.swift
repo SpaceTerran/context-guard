@@ -465,6 +465,45 @@ final class CursorRunnerTests: XCTestCase {
         XCTAssertEqual(state?.followUp?.verdict, .ready)
     }
 
+    /// Each chat has a hook of its own: with several ready at once, one types while the others wait.
+    /// Two at the same time would take Cursor's focus from each other, and both would fail.
+    func testWhileAnotherChatIsTypedIntoItWaitsItsTurn() throws {
+        _ = try askAndSend()
+        let others = try XCTUnwrap(FileLock.acquire(paths.typingLock, timeout: 0))
+        XCTAssertNil(hold())
+        XCTAssertEqual(typing.compacts, [], "another chat is being typed into")
+        XCTAssertEqual(typing.reaches, 0, "and the screen isn't looked through meanwhile")
+        XCTAssertEqual(state?.followUp?.stage, .checking)
+        XCTAssertEqual(state?.followUp?.compactAttempts, 0, "waiting its turn isn't a failed try")
+        others.release()
+    }
+
+    func testOnceTheOtherChatIsDoneItHasItsTurn() throws {
+        _ = try askAndSend()
+        typing.onSummarize = { [self] in call(.preCompact, trigger: "manual", contextTokens: 140_000) }
+        nonisolated(unsafe) let others = try XCTUnwrap(FileLock.acquire(paths.typingLock, timeout: 0))
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) { others.release() }
+        XCTAssertNil(hold(3))
+        XCTAssertEqual(typing.compacts.map(\.id), [id])
+        XCTAssertEqual(state?.followUp?.stage, .done)
+        XCTAssertEqual(state?.followUp?.compactAttempts, 1)
+    }
+
+    /// Nothing else is typed into while this chat is, and the next chat can be once it's done.
+    func testTypingHoldsTheOtherChatsOffUntilItsDone() throws {
+        _ = try askAndSend()
+        let paths = self.paths!
+        var during: FileLock?
+        typing.onSummarize = { [self] in
+            during = FileLock.acquire(paths.typingLock, timeout: 0)
+            call(.preCompact, trigger: "manual", contextTokens: 140_000)
+        }
+        XCTAssertNil(hold())
+        XCTAssertEqual(typing.compacts.map(\.id), [id])
+        XCTAssertNil(during)
+        XCTAssertNotNil(FileLock.acquire(paths.typingLock, timeout: 0))
+    }
+
     func testADraftInThePromptBoxPutsItOff() throws {
         _ = try askAndSend()
         typing.compactResult = .draft

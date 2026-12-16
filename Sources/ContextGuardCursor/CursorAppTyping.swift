@@ -9,10 +9,12 @@ import Foundation
 /// open only cloud agents), checks it's empty, focuses it and posts key events to Cursor alone: all
 /// in one go, then the app that was in front gets focus back. A chat whose editor tab is open but
 /// behind another tab is brought to the front of its group for that, and the tab you had there comes
-/// back after; a minimized window goes back to the Dock. Never types over a draft, never types while
-/// you're using the computer or the screen is locked, and never into a chat that shares its name with
-/// another one Cursor lists (the screen can't tell them apart). A `/summarize` alone in the box is an
-/// earlier try's (or one you left there to compact): it's cleared, not kept as a draft.
+/// back after. The Agents window shows one chat of many: any other is opened from its sidebar or its
+/// Search, and what you had there comes back after. A minimized window goes back to the Dock. Never
+/// types over a draft, and never while you're using the computer or the screen is locked. In the
+/// Agents window a chat is known by its id; in an editor window only by its name, so there a chat
+/// that shares its name with another one Cursor lists isn't typed into. A `/summarize` alone in the
+/// box is an earlier try's (or one you left there to compact): it's cleared, not kept as a draft.
 struct CursorAppTyping: Sendable {
     /// You've used no keyboard or mouse for this long.
     var idleNeeded: TimeInterval = 10
@@ -22,15 +24,27 @@ struct CursorAppTyping: Sendable {
     var locked: @Sendable () -> Bool = CursorAppTyping.screenLocked
     /// How many other chats Cursor lists under this chat's name (nil: can't tell).
     var namesakes: @Sendable (_ id: String, _ name: String) -> Int? = { CursorAppStore().namesakes(of: $0, named: $1) }
+    /// A chat's name in Cursor's store.
+    var nameNow: @Sendable (_ id: String) -> String? = { CursorAppStore().chat($0)?.name }
+    private let leftToYou = LeftToYou()
     /// How long Cursor gets to start summarizing after Return.
     var startWait: TimeInterval = 12
 
     /// Looks for the chat only when typing could start: while you're using the computer, or the screen
     /// is locked, it waits without looking.
     func reach(_ chat: CursorChatRef) -> TypingReach {
-        guard AXIsProcessTrusted(), let name = chat.name, !name.isEmpty else { return .never }
+        guard AXIsProcessTrusted(), let name = name(of: chat) else { return .never }
         guard !locked(), idle() >= idleNeeded else { return .notNow }
-        return Session(pid: chat.pid).locate(chat: name, id: chat.id, namesakes: others(chat, name)) != nil ? .ready : .notShown
+        switch Session(pid: chat.pid).locate(chat: name, id: chat.id, namesakes: others(chat, name)) {
+        case nil: return .notShown
+        case .listed? where leftToYou.value: return .notShown
+        case .some: return .ready
+        }
+    }
+
+    /// The chat's name now: it may have been given one, or renamed, since its last turn.
+    private func name(of chat: CursorChatRef) -> String? {
+        (nameNow(chat.id) ?? chat.name).flatMap { $0.isEmpty ? nil : $0 }
     }
 
     /// The other chats Cursor lists under this one's name, counted when asked.
@@ -105,7 +119,7 @@ struct CursorAppTyping: Sendable {
         guard AXIsProcessTrusted() else { return .failed("Context Guard can't use Cursor's Accessibility permission") }
         guard !locked() else { return .notNow("the screen is locked") }
         guard idle() >= idleNeeded else { return .notNow("you're using the computer") }
-        guard let name = chat.name, !name.isEmpty else { return .failed("the chat has no name yet") }
+        guard let name = name(of: chat) else { return .failed("the chat has no name yet") }
         guard let cursor = NSRunningApplication(processIdentifier: chat.pid) else { return .failed("Cursor isn't running") }
         let s = Session(pid: chat.pid, idle: idle)
         guard let place = s.locate(chat: name, id: chat.id, namesakes: others(chat, name)) else { return .notNow("the chat isn't open in Cursor") }
@@ -126,6 +140,25 @@ struct CursorAppTyping: Sendable {
         if minimized { AXUIElementSetAttributeValue(place.window, kAXMinimizedAttribute as CFString, kCFBooleanFalse) }
         AXUIElementPerformAction(place.window, kAXRaiseAction as CFString)
         AXUIElementSetAttributeValue(place.window, kAXMainAttribute as CFString, kCFBooleanTrue)
+        // What you had in the Agents window comes back, before the window and Cursor do.
+        var shownBefore: [String] = []
+        var opened = 0
+        defer { if opened > 0, s.untouched() { s.goBack(to: shownBefore, in: place.window, opened: opened) } }
+        if case .listed(let window, let rows, let search) = place {
+            guard s.waitForFront() else { return .failed("Cursor didn't come to the front") }
+            shownBefore = Session.showing(window)
+            s.box = s.open(chat.id, named: name, in: window, rows: rows, search: search, opened: &opened)
+            if s.box == nil {
+                if s.interrupted { return .notNow("you started using the computer") }
+                guard rows.isEmpty else { return .failed("Cursor didn't show the chat when it was picked in the sidebar") }
+                leftToYou.missed()
+                return .notNow("the Agents window's Search doesn't have the chat")
+            }
+            guard Self.emptyOrLeftover(s.boxValue()) else {
+                leftToYou.draft()
+                return .draft
+            }
+        }
         if case .tab(let window, let tab) = place {
             let before = Session.selectedBeside(tab)
             guard AXUIElementPerformAction(tab, kAXPressAction as CFString) == .success else {
@@ -164,6 +197,13 @@ struct CursorAppTyping: Sendable {
     /// ("tab-project-conversations-<chat id>").
     static func isTab(of chat: String, dom: String) -> Bool {
         Paths.isValidSessionID(chat) && dom.hasPrefix("tab-") && dom.hasSuffix("-" + chat)
+    }
+
+    /// The chat whose tab in the Agents window has this DOM id (`isTab`).
+    static func chat(ofTab dom: String) -> String? {
+        guard dom.hasPrefix("tab-"), let kind = dom.range(of: "-conversations-") else { return nil }
+        let id = String(dom[kind.upperBound...])
+        return Paths.isValidSessionID(id) ? id : nil
     }
 
     /// The box is empty, or holds only `/summarize`: left by an earlier try that couldn't pick it (or
@@ -206,12 +246,16 @@ struct CursorAppTyping: Sendable {
         bringForward(previous)
     }
 
-    /// Through Launch Services, as `open` does: a background process's `activate()` is declined.
+    /// Through Launch Services, as `open` does: a background process's `activate()` is declined. By
+    /// where the app is, never by its bundle id: Grok Build and a Cursor left beside it share one, and
+    /// opening that can start the copy that isn't running.
     static func bringForward(_ app: NSRunningApplication) {
-        if let id = app.bundleIdentifier,
-           Command.run(URL(fileURLWithPath: "/usr/bin/open"), ["-b", id], timeout: 5)?.status == 0 { return }
+        if let at = app.bundleURL,
+           Command.run(URL(fileURLWithPath: "/usr/bin/open"), openArguments(at), timeout: 5)?.status == 0 { return }
         app.activate()
     }
+
+    static func openArguments(_ app: URL) -> [String] { ["-a", app.path] }
 
     /// Seconds since your last key press, click or mouse move (the hardware's, not posted events).
     static func idleSeconds() -> TimeInterval {
@@ -231,12 +275,29 @@ struct CursorAppTyping: Sendable {
         case shown(window: AXUIElement, box: AXUIElement)
         /// Its tab in an editor window, behind another tab in the same group.
         case tab(window: AXUIElement, tab: AXUIElement)
+        /// The Agents window shows something else: the rows under the chat's name in its sidebar, and
+        /// its Search, which has the chats the sidebar leaves out (folded away, under More, or the
+        /// sidebar is hidden). Neither says which chat it opens, but the chat it opened does
+        /// (`Session.showing`).
+        case listed(window: AXUIElement, rows: [AXUIElement], search: AXUIElement?)
 
         var window: AXUIElement {
             switch self {
-            case .shown(let window, _), .tab(let window, _): return window
+            case .shown(let window, _), .tab(let window, _), .listed(let window, _, _): return window
             }
         }
+    }
+
+    /// When a chat the Agents window doesn't show isn't opened in it again: its Search didn't have the
+    /// chat, twice, or there was a draft in the chat's box. Finding that out again would bring Cursor
+    /// to the front each time, so the chat waits for you to open it.
+    final class LeftToYou: @unchecked Sendable {
+        private let lock = NSLock()
+        private var misses = 0
+        private var drafted = false
+        var value: Bool { lock.lock(); defer { lock.unlock() }; return drafted || misses >= 2 }
+        func missed() { lock.lock(); misses += 1; lock.unlock() }
+        func draft() { lock.lock(); drafted = true; lock.unlock() }
     }
 
     enum Keys {
@@ -244,6 +305,8 @@ struct CursorAppTyping: Sendable {
         static let delete: CGKeyCode = 51
         static let escape: CGKeyCode = 53
         static let a: CGKeyCode = 0
+        static let down: CGKeyCode = 125
+        static let up: CGKeyCode = 126
     }
 
     /// How Cursor offers Summarize once `/summarize` is typed.
@@ -302,11 +365,15 @@ struct CursorAppTyping: Sendable {
             var behind: [Place] = []
             var exactShown: [Place] = []
             var exactBehind: [Place] = []
+            var listed: Place?
             for window in windows() {
                 var boxes: [AXUIElement] = []
                 var groups: [AXUIElement] = []
                 var tabs: [AXUIElement] = []
                 var exactTabs: [AXUIElement] = []
+                var agents = false
+                var rows: [AXUIElement] = []
+                var search: AXUIElement?
                 var seen = 0
                 func walk(_ e: AXUIElement, _ depth: Int) {
                     seen += 1
@@ -336,9 +403,19 @@ struct CursorAppTyping: Sendable {
                     }
                     // The transcript holds most of the window and never a prompt box.
                     if title == "Chat transcript" || desc == "Chat transcript" { return }
+                    if Self.string(e, "AXDOMIdentifier") == Self.sidebar {
+                        agents = true
+                        rows = Self.rows(named: name, in: e)
+                    }
+                    // Where the sidebar's Search and Show Sidebar are while it's hidden.
+                    if role == "AXButton", desc == "Show Sidebar" { agents = true }
+                    if role == "AXButton", desc == "Search", search == nil { search = e }
                     for k in Self.children(e) { walk(k, depth + 1) }
                 }
                 walk(window, 0)
+                if agents, listed == nil, !rows.isEmpty || search != nil {
+                    listed = .listed(window: window, rows: rows, search: search)
+                }
                 guard !boxes.isEmpty else { continue }
                 let chains = boxes.map { (box: $0, up: Self.ancestors($0)) }
                 func holding(_ a: AXUIElement) -> [AXUIElement] {
@@ -370,7 +447,48 @@ struct CursorAppTyping: Sendable {
                 }
             }
             if let exact = (exactShown + exactBehind).first { return exact }
-            return Self.pick(shown + behind, namesakes: namesakes)
+            return Self.pick(shown + behind, namesakes: namesakes) ?? listed
+        }
+
+        /// The DOM id of the Agents window's list of chats.
+        static let sidebar = "glass-sidebar"
+
+        /// The rows of the sidebar's lists that go by `name`: toggle buttons, or plain buttons before
+        /// Cursor 3.35. The lists' headings (a project's folds its list) are outside them.
+        static func rows(named name: String, in sidebar: AXUIElement) -> [AXUIElement] {
+            var out: [AXUIElement] = []
+            func walk(_ e: AXUIElement, _ depth: Int, inList: Bool) {
+                guard depth < 60 else { return }
+                let role = string(e, kAXRoleAttribute)
+                if inList, role == "AXCheckBox" || role == "AXButton" {
+                    if string(e, kAXTitleAttribute) == name { out.append(e) }
+                    return
+                }
+                for k in children(e) { walk(k, depth + 1, inList: inList || role == "AXList") }
+            }
+            walk(sidebar, 0, inList: false)
+            return out
+        }
+
+        /// The ids of the chats the Agents window shows (several when it's split), by their selected tabs.
+        /// Empty: something else, such as a new chat's page.
+        static func showing(_ window: AXUIElement) -> [String] {
+            var found: [String] = []
+            var seen = 0
+            func walk(_ e: AXUIElement, _ depth: Int) {
+                seen += 1
+                guard seen < 20_000, depth < 90 else { return }
+                if string(e, kAXRoleAttribute) == "AXRadioButton" {
+                    if selected(e), let id = CursorAppTyping.chat(ofTab: string(e, "AXDOMIdentifier")) { found.append(id) }
+                    return
+                }
+                // The sidebar, the files beside the chat and the transcript: most of the window, no chat tabs.
+                if string(e, "AXDOMIdentifier") == sidebar || string(e, kAXSubroleAttribute) == "AXLandmarkComplementary"
+                    || string(e, kAXTitleAttribute) == "Chat transcript" || string(e, kAXDescriptionAttribute) == "Chat transcript" { return }
+                for k in children(e) { walk(k, depth + 1) }
+            }
+            walk(window, 0)
+            return found
         }
 
         /// The first of the places showing a chat's name, if it's surely that chat. Another chat Cursor
@@ -383,6 +501,145 @@ struct CursorAppTyping: Sendable {
             case nil: return places.count == 1 ? first : nil
             default: return nil
             }
+        }
+
+        /// Opens the chat in the Agents window, by a row of its sidebar or else its Search, and gives its
+        /// prompt box. What opens is told by its tab's id: another chat by that name isn't it, and the
+        /// next one is tried. `opened` counts the chats it opened, for `goBack`.
+        func open(_ id: String, named name: String, in window: AXUIElement, rows: [AXUIElement], search: AXUIElement?,
+                  opened: inout Int) -> AXUIElement? {
+            for row in rows {
+                guard untouched() else { return nil }
+                let before = Self.showing(window)
+                guard AXUIElementPerformAction(row, kAXPressAction as CFString) == .success else { continue }
+                if let box = boxOnceOpen(id, in: window, before: before, opened: &opened) { return box }
+            }
+            guard let search else { return nil }
+            var nth = 0
+            while untouched() {
+                let before = Self.showing(window)
+                guard pickInSearch(name, nth: nth, in: window, button: search) else { return nil }
+                if let box = boxOnceOpen(id, in: window, before: before, opened: &opened) { return box }
+                nth += 1
+            }
+            return nil
+        }
+
+        /// The chat's prompt box, once the Agents window shows the chat. nil: it shows another chat, or
+        /// nothing new came up.
+        private func boxOnceOpen(_ id: String, in window: AXUIElement, before: [String], opened: inout Int) -> AXUIElement? {
+            var counted = false
+            let deadline = Date().addingTimeInterval(4)
+            while Date() < deadline {
+                let now = Self.showing(window)
+                if now != before, !now.isEmpty {
+                    if !counted { opened += 1 }
+                    counted = true
+                    guard now.contains(id) else { return nil }
+                    if case .shown(let w, let box)? = locate(chat: "", id: id, namesakes: { nil }), CFEqual(w, window) { return box }
+                }
+                usleep(100_000)
+            }
+            return nil
+        }
+
+        /// Opens the Agents window's Search, types the name and picks the `nth` chat that goes by it. The
+        /// Search has the keyboard itself, so it needs Cursor in front. false: there's none (and the
+        /// Search is closed again).
+        private func pickInSearch(_ name: String, nth: Int, in window: AXUIElement, button: AXUIElement) -> Bool {
+            guard untouched(), AXUIElementPerformAction(button, kAXPressAction as CFString) == .success else { return false }
+            let deadline = Date().addingTimeInterval(5)
+            // The results are drawn again with each change, and for a moment nothing has the focus.
+            func ready(by: Date) -> Bool {
+                while !searchHasFocus() {
+                    guard Date() < by else { return false }
+                    usleep(50_000)
+                }
+                return true
+            }
+            func close() -> Bool {
+                if ready(by: Date().addingTimeInterval(1)) { post(Keys.escape) }
+                usleep(300_000)
+                return false
+            }
+            let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard ready(by: deadline), post(text: name, while: { ready(by: deadline) }) else { return close() }
+            // The arrow keys move the focus through the results, which are looked at afresh each time.
+            while Date() < deadline {
+                usleep(80_000)
+                guard untouched() else { return close() }
+                let results = searchResults(in: window, named: name)
+                guard results.typed == name, results.chats.count > nth, searchHasFocus(),
+                      let focused = Self.attr(app, kAXFocusedUIElementAttribute),
+                      let at = results.all.firstIndex(where: { CFEqual($0, focused) }) else { continue }
+                let to = results.chats[nth]
+                if at == to {
+                    post(Keys.returnKey)
+                    return true
+                }
+                post(at < to ? Keys.down : Keys.up)
+            }
+            return close()
+        }
+
+        /// What's in the open Search: the text typed, every result in order, and which of them are chats
+        /// going by `name`.
+        private func searchResults(in window: AXUIElement, named name: String) -> (typed: String, all: [AXUIElement], chats: [Int]) {
+            var typed = "", all: [AXUIElement] = [], chats: [Int] = []
+            func walk(_ e: AXUIElement, _ depth: Int, inSearch: Bool, inChats: Bool) {
+                guard depth < 90 else { return }
+                let role = Self.string(e, kAXRoleAttribute), desc = Self.string(e, kAXDescriptionAttribute)
+                if inSearch, role == "AXComboBox" {
+                    typed = Self.string(e, kAXValueAttribute).trimmingCharacters(in: .whitespacesAndNewlines)
+                    return
+                }
+                if inSearch, role == "AXMenuItem" {
+                    if inChats, Self.string(e, kAXValueAttribute).trimmingCharacters(in: .whitespacesAndNewlines) == name { chats.append(all.count) }
+                    all.append(e)
+                    return
+                }
+                if !inSearch, Self.string(e, "AXDOMIdentifier") == Self.sidebar || desc == "Chat transcript" { return }
+                let here = inSearch || desc == Self.search
+                for k in Self.children(e) { walk(k, depth + 1, inSearch: here, inChats: inChats || (here && desc == "Chats")) }
+            }
+            walk(window, 0, inSearch: false, inChats: false)
+            return (typed, all, chats)
+        }
+
+        /// What the Agents window calls its Search once it's open.
+        static let search = "Command palette"
+
+        /// Cursor is in front and its Search has the keyboard.
+        private func searchHasFocus() -> Bool {
+            guard (Self.attr(app, kAXFrontmostAttribute) as? Bool) == true,
+                  let focused = Self.attr(app, kAXFocusedUIElementAttribute).map({ $0 as! AXUIElement }) else { return false }
+            return Self.ancestors(focused).contains { Self.string($0, kAXDescriptionAttribute) == Self.search }
+        }
+
+        /// Shows again what the Agents window showed before `opened` chats were opened in it: back that
+        /// many steps, and no further than the chat it was.
+        func goBack(to before: [String], in window: AXUIElement, opened: Int) {
+            for _ in 0..<opened {
+                let now = Self.showing(window)
+                guard now != before, untouched(), let back = Self.button("Go Back", in: window),
+                      AXUIElementPerformAction(back, kAXPressAction as CFString) == .success else { return }
+                let deadline = Date().addingTimeInterval(2)
+                while Date() < deadline, Self.showing(window) == now { usleep(100_000) }
+            }
+        }
+
+        /// The first button described so.
+        static func button(_ described: String, in window: AXUIElement) -> AXUIElement? {
+            var seen = 0
+            func walk(_ e: AXUIElement, _ depth: Int) -> AXUIElement? {
+                seen += 1
+                guard seen < 20_000, depth < 90 else { return nil }
+                if string(e, kAXRoleAttribute) == "AXButton", string(e, kAXDescriptionAttribute) == described { return e }
+                if string(e, kAXDescriptionAttribute) == "Chat transcript" { return nil }
+                for k in children(e) { if let found = walk(k, depth + 1) { return found } }
+                return nil
+            }
+            return walk(window, 0)
         }
 
         /// The app's windows, without the stand-ins a locked screen gives.
@@ -446,10 +703,17 @@ struct CursorAppTyping: Sendable {
         /// still has focus.
         @discardableResult
         func type(_ text: String, chunk: Int = 20) -> Bool {
-            guard stillHere() else { return false }
+            guard stillHere(), post(text: text, chunk: chunk) else { return false }
+            usleep(300_000)
+            // A slash menu the text opened may hold focus now: the box still has the text.
+            return untouched() && (inFront() || menuHasFocus())
+        }
+
+        /// Posts `text` as key events, for as long as `going`.
+        private func post(text: String, chunk: Int = 20, while going: () -> Bool = { true }) -> Bool {
             var units = Array(text.utf16)[...]
             while !units.isEmpty {
-                guard untouched() else { return false }
+                guard untouched(), going() else { return false }
                 let piece = Array(units.prefix(chunk))
                 units = units.dropFirst(piece.count)
                 for down in [true, false] {
@@ -460,9 +724,7 @@ struct CursorAppTyping: Sendable {
                     usleep(12_000)
                 }
             }
-            usleep(300_000)
-            // A slash menu the text opened may hold focus now: the box still has the text.
-            return untouched() && (inFront() || menuHasFocus())
+            return true
         }
 
         /// Posts the key if it would reach the box (or the entry due to be picked): false if not.
@@ -498,6 +760,16 @@ struct CursorAppTyping: Sendable {
             guard boxValue().map({ typed.hasPrefix($0) }) == true else { return }
             key(Keys.delete, evenIfYouAreBack: true)
             usleep(200_000)
+        }
+
+        /// Waits for Cursor to come to the front, as it was asked to.
+        func waitForFront(_ wait: TimeInterval = 3) -> Bool {
+            let deadline = Date().addingTimeInterval(wait)
+            while (Self.attr(app, kAXFrontmostAttribute) as? Bool) != true {
+                guard Date() < deadline, untouched() else { return false }
+                usleep(100_000)
+            }
+            return true
         }
 
         /// Cursor is in front and the box has focus, or the Summarize entry due to be picked does. Both

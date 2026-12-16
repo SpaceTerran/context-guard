@@ -38,6 +38,10 @@ public struct Paths: Sendable, Equatable {
 
     public func stateFile(_ id: String) -> URL { sessionsDir.appendingPathComponent("\(id).json") }
     public func lockFile(_ id: String) -> URL { sessionsDir.appendingPathComponent("\(id).lock") }
+
+    /// Held while a chat in the Cursor app is typed into. Each chat's hook is a process of its own, and
+    /// Cursor has one keyboard focus between them.
+    public var typingLock: URL { root.appendingPathComponent("typing.lock") }
     public func answerFile(_ id: String) -> URL { answersDir.appendingPathComponent("\(id).json") }
     public func turnFile(_ id: String) -> URL { turnsDir.appendingPathComponent("\(id).json") }
     public func muteFile(pid: Int32, start: ProcessStart) -> URL {
