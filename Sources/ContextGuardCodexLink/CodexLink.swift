@@ -637,7 +637,7 @@ public final class CodexLinkLog: @unchecked Sendable {
         let text = "\(stamp) \(line)\n"
         lock.lock()
         defer { lock.unlock() }
-        if echo { FileHandle.standardError.write(Data(text.utf8)) }
+        if echo { try? FileHandle.standardError.write(contentsOf: Data(text.utf8)) }
         guard let url else { return }
         let fm = FileManager.default
         if let size = (try? fm.attributesOfItem(atPath: url.path))?[.size] as? NSNumber, size.intValue > Self.maxBytes {

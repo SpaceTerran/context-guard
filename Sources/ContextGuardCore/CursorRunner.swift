@@ -39,11 +39,17 @@ public struct CursorHookInput: Equatable, Sendable {
     public var reason: String?
     /// postToolUse: about how many characters the step added to the chat (`stepChars(input:output:)`).
     public var stepChars: Int?
+    /// What runs the chat (`cursor_version`): the app's version, the CLI's, or `headless` for Grok's
+    /// agent host, which runs the beta Agents window's chats (`CursorHookInput.agentHost`).
+    public var cursorVersion: String?
+
+    /// `cursor_version` from Grok's agent host.
+    public static let agentHost = "headless"
 
     public init(event: String, conversationId: String, generationId: String? = nil, model: String? = nil,
                 transcriptPath: String? = nil, workspace: String? = nil, prompt: String? = nil, status: String? = nil,
                 trigger: String? = nil, contextTokens: Int? = nil, contextWindow: Int? = nil, contextPercent: Double? = nil,
-                reason: String? = nil, stepChars: Int? = nil) {
+                reason: String? = nil, stepChars: Int? = nil, cursorVersion: String? = nil) {
         self.event = event
         self.conversationId = conversationId
         self.generationId = generationId
@@ -58,6 +64,7 @@ public struct CursorHookInput: Equatable, Sendable {
         self.contextPercent = contextPercent
         self.reason = reason
         self.stepChars = stepChars
+        self.cursorVersion = cursorVersion
     }
 
     public static func parse(_ data: Data) -> CursorHookInput? {
@@ -74,7 +81,7 @@ public struct CursorHookInput: Equatable, Sendable {
             prompt: obj["prompt"] as? String, status: text("status"), trigger: text("trigger"),
             contextTokens: TranscriptReader.int(obj["context_tokens"]), contextWindow: TranscriptReader.int(obj["context_window_size"]),
             contextPercent: (obj["context_usage_percent"] as? NSNumber)?.doubleValue, reason: text("reason"),
-            stepChars: stepChars(input: obj["tool_input"], output: obj["tool_output"]))
+            stepChars: stepChars(input: obj["tool_input"], output: obj["tool_output"]), cursorVersion: text("cursor_version"))
     }
 
     /// About how many characters a step added to the chat: the tool call's input and what the tool gave

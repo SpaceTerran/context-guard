@@ -692,6 +692,16 @@ final class CursorRunnerTests: XCTestCase {
         XCTAssertNil(try parse(["status": "completed"]).stepChars, "not a step")
     }
 
+    func testWhatRunsTheChatIsRead() throws {
+        func parse(_ version: Any) throws -> CursorHookInput {
+            let obj: [String: Any] = ["hook_event_name": "stop", "conversation_id": id, "cursor_version": version]
+            return try XCTUnwrap(CursorHookInput.parse(JSONSerialization.data(withJSONObject: obj)))
+        }
+        XCTAssertEqual(try parse("3.35.4").cursorVersion, "3.35.4")
+        XCTAssertEqual(try parse("headless").cursorVersion, CursorHookInput.agentHost, "Grok's agent host")
+        XCTAssertNil(try parse("").cursorVersion)
+    }
+
     // MARK: - Settings and marks
 
     func testThresholdsAreSharesOfTheChatsWindow() {

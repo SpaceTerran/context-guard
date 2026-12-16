@@ -116,19 +116,17 @@ struct CLI {
             exit(0)
         case .addContext(let event, let text):
             let out: [String: Any] = ["hookSpecificOutput": ["hookEventName": event, "additionalContext": text]]
-            if let json = try? JSONSerialization.data(withJSONObject: out) {
-                FileHandle.standardOutput.write(json)
-            }
+            if let json = try? JSONSerialization.data(withJSONObject: out) { put(json, to: .standardOutput) }
             exit(0)
         case .wake(let text):
-            FileHandle.standardError.write(Data(text.utf8))
+            put(Data(text.utf8), to: .standardError)
             exit(2)
         case .wait(let token):
             Watchdog.cancel()
             let maxDuration = env["CONTEXT_GUARD_WAITER_MAX"].flatMap(TimeInterval.init) ?? (12 * 3600 - 300)
             let poll = env["CONTEXT_GUARD_WAITER_POLL"].flatMap(TimeInterval.init) ?? 2
             let result = runner.runWaiter(sessionId: input.sessionId, token: token, maxDuration: maxDuration, poll: poll)
-            if let text = result.text { FileHandle.standardError.write(Data(text.utf8)) }
+            if let text = result.text { put(Data(text.utf8), to: .standardError) }
             exit(result.exitCode)
         }
     }
@@ -267,10 +265,16 @@ struct CLI {
 
     static func emit(_ obj: [String: Any]) -> Never {
         if let json = try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys]) {
-            FileHandle.standardOutput.write(json)
-            FileHandle.standardOutput.write(Data("\n".utf8))
+            put(json + Data("\n".utf8), to: .standardOutput)
         }
         exit(0)
+    }
+
+    /// Writes a hook's answer. The tool that ran the hook may be gone by the time it answers (a
+    /// held stop outlives a Cursor that quits), and FileHandle's older `write(_:)` raises on a
+    /// closed pipe, which aborts the program; this way the answer is simply lost.
+    static func put(_ data: Data, to handle: FileHandle) {
+        try? handle.write(contentsOf: data)
     }
 
     // MARK: setup
@@ -419,7 +423,7 @@ struct CLI {
     }
 
     static func fail(_ message: String) -> Never {
-        FileHandle.standardError.write(Data((message + "\n").utf8))
+        put(Data((message + "\n").utf8), to: .standardError)
         exit(1)
     }
 }

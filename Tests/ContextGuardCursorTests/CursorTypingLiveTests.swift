@@ -47,7 +47,7 @@ final class CursorTypingLiveTests: XCTestCase {
     /// system's idle reading drop, so it reads 0 from that moment, as a key press makes it. Typing
     /// stops, takes back what it typed, and the app that was in front gets focus back.
     func testYourInputWhileTypingStopsIt() throws {
-        guard env["CG_LIVE_CURSOR_CHAT"] != nil, let name = env["CG_LIVE_CURSOR_NAME"],
+        guard let id = env["CG_LIVE_CURSOR_CHAT"], let name = env["CG_LIVE_CURSOR_NAME"],
               let pid = env["CG_LIVE_CURSOR_PID"].flatMap({ Int32($0) }) else {
             throw XCTSkip("no live Cursor chat")
         }
@@ -68,7 +68,7 @@ final class CursorTypingLiveTests: XCTestCase {
         defer { done.set() }
         var t = CursorAppTyping(idleNeeded: 60)
         t.idle = { touched.value ? 0 : CursorAppTyping.idleSeconds() }
-        let chat = CursorChatRef(id: "live", name: name, surface: .app, pid: pid)
+        let chat = CursorChatRef(id: id, name: name, surface: .app, pid: pid)
         XCTAssertEqual(t.reach(chat), .ready, "you've been away a minute")
         let before = CursorAppTyping.frontApp()?.processIdentifier
         let result = t.compact(chat, started: { false }, continueText: { nil })
@@ -78,7 +78,7 @@ final class CursorTypingLiveTests: XCTestCase {
         usleep(500_000)
         XCTAssertEqual(CursorAppTyping.frontApp()?.processIdentifier, before, "focus went back")
         let s = CursorAppTyping.Session(pid: pid)
-        guard case .shown(_, let box)? = s.locate(chat: name, namesakes: { 0 }) else { return XCTFail("the chat is on screen") }
+        guard case .shown(_, let box)? = s.locate(chat: name, id: id, namesakes: { 0 }) else { return XCTFail("the chat is on screen") }
         s.box = box
         XCTAssertEqual(s.boxValue(), "", "what it typed was taken back")
     }

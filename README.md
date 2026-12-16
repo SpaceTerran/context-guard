@@ -3,8 +3,8 @@
 ![Context Guard asking whether to compact a session](docs/popup.png)
 
 A small app for [Claude Code](https://code.claude.com/docs/en/overview), the
-[Codex CLI](https://github.com/openai/codex), the Codex app and, on the Mac, [Cursor](https://cursor.com),
-in the Mac menu bar or on the [Windows](#windows) taskbar. When a session's context gets big, it asks before
+[Codex CLI](https://github.com/openai/codex), the Codex app and, on the Mac, [Cursor](https://cursor.com)
+(its app is named Grok Build from 3.35), in the Mac menu bar or on the [Windows](#windows) taskbar. When a session's context gets big, it asks before
 compacting. If you say yes, the session saves its work first, then it's compacted and told to carry
 on.
 
@@ -13,7 +13,7 @@ on.
 | Claude Code, in a terminal | Yes | Yes |
 | Codex CLI | Yes | Yes |
 | Codex app (desktop) | Yes | Yes |
-| Cursor: the app, and the Cursor CLI in a terminal | Yes | No |
+| Cursor: the app (Grok Build), and the Cursor CLI in a terminal | Yes | No |
 
 There are about a thousand ways to handle context in Claude Code: `/compact` by hand, auto-compact,
 and plenty of other tools. This is just the one I like. The story behind it is on the blog:
@@ -97,8 +97,8 @@ share of each chat's window (60% and 80%), Cursor's Auto model as the judge, and
   changes.
 - For Codex app chats: the Codex app (tested with 26.1111.71025), signed in as usual. They don't need
   the Codex CLI.
-- For Cursor chats: the Cursor app (tested with 3.30.14), the Cursor CLI `cursor-agent` (tested with
-  2026.11.19), or both, signed in as usual. The judge needs the Cursor CLI. Without Cursor, nothing
+- For Cursor chats: the Cursor app, named Grok Build from 3.35 (tested with 3.35.4), the Cursor CLI
+  `cursor-agent` (tested with 2026.12.04), or both, signed in as usual. The judge needs the Cursor CLI. Without Cursor, nothing
   changes.
 
 ## Install, update, uninstall
@@ -119,7 +119,7 @@ block. `install.sh` does the following:
 - puts the hook program at `~/.claude/hooks/context-guard/context-guard`;
 - adds the hooks to `~/.claude/settings.json`, after backing it up next to itself. Other hooks are
   left alone, and running it again doesn't add the hooks twice;
-- when Cursor is on your Mac (the app or `cursor-agent`), adds Cursor's hooks to
+- when Cursor is on your Mac (the app, Cursor or Grok Build, or `cursor-agent`), adds Cursor's hooks to
   `~/.cursor/hooks.json` the same way (see [Cursor](#cursor));
 - copies the mod to `~/.claude/hooks/context-guard/mod` and installs it as the user plugin
   `context-guard@context-guard`. Claude Code reads it from that folder, so an update is a copy;
@@ -364,6 +364,10 @@ in a terminal). Not on Windows. The app and the CLI both run Cursor's user hooks
 (`context-guard cursor install` does the same, and `uninstall` takes them out). Your other hooks in
 that file stay as they were, and it's backed up next to itself first.
 
+From 3.35 the Cursor app is named **Grok Build**. It's the same app with the same hooks and records,
+so everything here about the Cursor app holds for Grok Build, its Agents window included. System
+Settings lists its Accessibility permission under Grok Build.
+
 | Hook | What it does |
 |---|---|
 | `postToolUse` | Runs after each step. It reads the chat's context size, asks at 60%, and adds a waiting save message to the step's result. |
@@ -386,8 +390,8 @@ the chat, as you would:
   permission of its own. It types when the chat is open in a Cursor window on this screen (its panel
   in the Agents window, or its tab in an editor window), its prompt box is empty, and you haven't
   used the keyboard or mouse for 10 seconds. While the screen is locked, it waits. It brings Cursor
-  to the front, types `/summarize`, picks Summarize, types the continue message (Cursor sends it once
-  the summary is done), and gives the focus back to the app you were in. A chat tab behind another
+  to the front, types `/summarize`, picks Summarize and sends it, types the continue message (Cursor
+  sends it once the summary is done), and gives the focus back to the app you were in. A chat tab behind another
   tab in its editor group is brought forward for this, and the tab you had there comes back after;
   a minimized window comes up and goes back to the Dock. Using the keyboard or mouse while it types
   stops it, and the tab and window stay as they are then. It never switches which chat the Agents
@@ -422,7 +426,9 @@ What's different from Claude Code:
 
 - **Watch This Session** belongs to the chat, not the tab.
 - **Which chats:** chats in the Cursor app and `cursor-agent` chats in a terminal. `cursor-agent -p`
-  runs, Context Guard's own judge among them, are left alone.
+  runs, Context Guard's own judge among them, are left alone. So are chats in Grok Build's beta
+  Agents window, for now: Grok's agent host runs them outside the app, where Context Guard can't
+  type into the window (their hooks say `cursor_version` `headless`).
 
 | File | Written by |
 |---|---|

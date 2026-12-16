@@ -5,7 +5,10 @@ import Foundation
 /// Which chat a Cursor hook call is about, and where it runs: the Cursor app or the Cursor CLI, the
 /// process that runs it, and (for the CLI) the terminal pane Context Guard can type into. Cursor's
 /// own stores decide: a chat in neither one (a `cursor-agent -p` run, or one Context Guard's judge
-/// started) is left alone.
+/// started) is left alone. So is a chat Grok's agent host runs (the beta Agents window): it keeps
+/// the chat in its own store and runs its hooks outside the app's Accessibility permission, so
+/// there's nothing to size it by or type with, even when the app's store still has the chat from
+/// before it moved there.
 public struct CursorIdentify: Sendable {
     public var appStore: CursorAppStore
     public var cliStore: CursorCLIStore
@@ -30,7 +33,9 @@ public struct CursorIdentify: Sendable {
     public func look(_ input: CursorHookInput, environment env: [String: String],
                      hookPid: Int32 = ProcessInfo.processInfo.processIdentifier) -> CursorChatLook {
         let id = input.conversationId
-        guard env[Self.judgeMarker] != "1", Paths.isValidSessionID(id) else { return CursorChatLook(surface: nil) }
+        guard env[Self.judgeMarker] != "1", Paths.isValidSessionID(id), input.cursorVersion != CursorHookInput.agentHost else {
+            return CursorChatLook(surface: nil)
+        }
         if let chat = appStore.chat(id) {
             let pid = lineage.ancestor(of: hookPid) { isCursorApp($0) }
                 ?? env["VSCODE_PID"].flatMap { Int32($0) }.flatMap { probe.identity(of: $0) != nil ? $0 : nil }

@@ -4,8 +4,9 @@
 #   - puts the hook program at ~/.claude/hooks/context-guard/context-guard
 #   - adds its hooks to ~/.claude/settings.json (`context-guard setup`: backed up first; other hooks
 #     are left alone)
-#   - when Cursor is on this Mac (the app or its CLI, cursor-agent), adds its hooks to
-#     ~/.cursor/hooks.json the same way (`context-guard cursor install`), which guards Cursor chats
+#   - when Cursor is on this Mac (the app, named Grok Build from 3.35, or its CLI, cursor-agent),
+#     adds its hooks to ~/.cursor/hooks.json the same way (`context-guard cursor install`), which
+#     guards Cursor chats
 #   - puts the mod (mod/, the part that compacts once the session has saved) at ~/.claude/hooks/context-guard/mod
 #     and installs it as a Claude Code plugin for this user
 #   - adds a LaunchAgent that keeps `context-guard codex` running, which guards Codex sessions
@@ -74,10 +75,13 @@ remove_cursor_hooks() {
   "$(hook_program)" cursor uninstall
 }
 
-# The Cursor app, or the Cursor CLI.
+# The Cursor app (Grok Build from 3.35: the same app, renamed), or the Cursor CLI.
 has_cursor() {
-  [ -d /Applications/Cursor.app ] || [ -d "$HOME/Applications/Cursor.app" ] ||
-    command -v cursor-agent >/dev/null || [ -x "$HOME/.local/bin/cursor-agent" ]
+  local app
+  for app in Cursor "Grok Build"; do
+    [ -d "/Applications/$app.app" ] || [ -d "$HOME/Applications/$app.app" ] && return 0
+  done
+  command -v cursor-agent >/dev/null || [ -x "$HOME/.local/bin/cursor-agent" ]
 }
 
 # Tells the hooks waiting in the background after each turn to stop, so none sends a save message
