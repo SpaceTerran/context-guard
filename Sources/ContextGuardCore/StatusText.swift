@@ -58,7 +58,13 @@ public enum StatusText {
                 line += " · no terminal shows it"
             }
         }
-        if s.waiterAlive { line += " · waiting in background" }
+        if s.host == .cursor {
+            if s.effectivePhase == .asking || s.effectivePhase == .later || s.effectivePhase == .queued {
+                line += " · " + s.statusText(config)
+            } else if s.state.cursorChat?.canType == false, s.state.followUp?.isActive != true {
+                line += " · needs Accessibility permission to type"
+            }
+        } else if s.waiterAlive { line += " · waiting in background" }
         if let f = s.followUpText(config, now: now) {
             line += " · " + f.prefix(1).lowercased() + f.dropFirst()
         }

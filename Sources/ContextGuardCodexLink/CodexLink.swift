@@ -466,7 +466,8 @@ public final class CodexLink: @unchecked Sendable {
                                         daemon: daemon, waiters: waiters, callTimeout: t, timeout: options.judgeTimeout)
             switch result {
             case .success(let text):
-                log.write("\(short(id)): \(model) answered in \(String(format: "%.1f", clock().timeIntervalSince(started))) s: \(text.prefix(160))")
+                let verdict = JudgeReply.parse(text)?.verdict.rawValue ?? "invalid"
+                log.write("\(short(id)): verdict=\(verdict)")
                 return runner.report(ModReport(sessionId: id, nonce: nonce, kind: .judged, mark: mark, text: text))
             case .failure(let e):
                 noteMissing(e, "thread/start")

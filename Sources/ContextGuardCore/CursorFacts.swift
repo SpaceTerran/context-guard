@@ -46,6 +46,8 @@ public struct CursorFacts: Codable, Equatable, Sendable {
     /// Cursor's turn (`generation_id`) that the save message went into mid-turn: it counts as
     /// arrived once that turn goes on.
     public var stepTurn: String?
+    /// Only this turn's own stop can start a follow-up past the normal freshness window.
+    public var confirmedTurn: String?
     /// The last turn ended early (you stopped it, or it failed): nothing goes in between turns until
     /// your next one, so stopping a turn never starts another.
     public var turnCutShort: Bool?
@@ -60,6 +62,8 @@ public struct CursorFacts: Codable, Equatable, Sendable {
     /// Typing said "not now" (you came back, or the chat left the screen): it isn't tried again
     /// before this.
     public var typingWaitUntil: Date?
+    /// Current obstacle, cleared when the waiter can proceed.
+    public var waitReason: CursorReason?
     /// In the app: whether Cursor held the Accessibility permission Context Guard types with, at its
     /// last hook call (Settings shows it).
     public var canType: Bool?
@@ -91,11 +95,13 @@ public struct CursorFacts: Codable, Equatable, Sendable {
         start = try? c.decode(ProcessStart.self, forKey: .start)
         terminal = try? c.decode(CursorTerminal.self, forKey: .terminal)
         stepTurn = try? c.decode(String.self, forKey: .stepTurn)
+        confirmedTurn = try? c.decode(String.self, forKey: .confirmedTurn)
         turnCutShort = try? c.decode(Bool.self, forKey: .turnCutShort)
         autoCompactPercent = try? c.decode(Int.self, forKey: .autoCompactPercent)
         draftAt = try? c.decode(Date.self, forKey: .draftAt)
         typingProblem = try? c.decode(String.self, forKey: .typingProblem)
         typingProblemAt = try? c.decode(Date.self, forKey: .typingProblemAt)
+        waitReason = try? c.decode(CursorReason.self, forKey: .waitReason)
         typingWaitUntil = try? c.decode(Date.self, forKey: .typingWaitUntil)
         canType = try? c.decode(Bool.self, forKey: .canType)
         sizeSeen = try? c.decode(Int.self, forKey: .sizeSeen)

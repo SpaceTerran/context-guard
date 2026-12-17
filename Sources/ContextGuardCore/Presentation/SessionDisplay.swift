@@ -95,7 +95,45 @@ extension SessionInfo {
 
     /// Where the session stands after its save message, for its menu.
     public func followUpText(_ config: Config, now: Date) -> String? {
-        state.followUp.flatMap { FollowUpText.line($0, continueMessage: config.continueMessage, now: now) }
+        if host == .cursor, let waiting = cursorWait(now: now) { return waiting }
+        return state.followUp.flatMap { FollowUpText.line($0, continueMessage: config.continueMessage, now: now) }
+    }
+
+    /// Shared by the menu and status. A dead stop hook cannot observe an idle chat.
+    func cursorWait(now: Date) -> String? {
+        let f = state.followUp
+        let saving = state.phase == .sent || state.phase == .queued
+        guard saving || f?.isActive == true else { return nil }
+        if state.phase == .sent, state.confirmedAt == nil { return "Waiting for the save message to arrive" }
+        if state.phase == .sent, state.sentNonce != f?.nonce, let at = state.confirmedAt,
+           isIdle, now.timeIntervalSince(at) > Compactor.startWindow {
+            return "Save confirmation expired before the follow-up started"
+        }
+        if !isIdle { return "Waiting for this turn to finish" }
+        if !waiterAlive { return "Background hook stopped. Waiting for the next turn" }
+        guard f?.isActive == true else {
+            if state.phase == .queued { return "Waiting to send the save message" }
+            return f == nil ? "Waiting to check the save" : nil
+        }
+        switch state.cursorChat?.waitReason {
+        case .inUse: return "Waiting for 10 seconds without keyboard or mouse input"
+        case .interrupted, .cooldown: return "Waiting 30 seconds before trying to type again"
+        case .locked: return "Waiting for the screen to unlock"
+        case .typingBusy: return "Waiting for another chat to finish typing"
+        case .noPermission: return "Needs Accessibility permission to type"
+        case .unnamed: return "Waiting for the chat to get a name"
+        case .notFound, .search: return "Open this chat on the current desktop so it can be reached"
+        case .draft: return "Waiting for the prompt box to be empty"
+        case .noTerminal: return "Open the chat in a supported terminal or summarize it manually"
+        case .summaryStop: return "Waiting for the summary to finish"
+        case .promptMissing: return "Waiting for the terminal prompt"
+        case .noTranscript: return "Waiting for the chat transcript to become available"
+        case .noConversation: return "Waiting for a reply after the save message"
+        case .quiet: return "Waiting for the chat to finish writing"
+        case .judgePending: return "Checking whether the chat saved its work"
+        case .retryJudge: return "Waiting to retry the save check"
+        default: return nil
+        }
     }
 
     /// The question's second answer: Wait until it reaches the compact-at size, or Not Now once

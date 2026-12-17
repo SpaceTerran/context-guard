@@ -91,20 +91,20 @@ final class CursorAutoJudgeTests: XCTestCase {
 
     func testWithoutTheCLIOrItsSignInYouAreAsked() {
         XCTAssertEqual(judge(nil, installed: false).judge("?"),
-                       .failure(CursorJudgeFailure("no Cursor CLI to judge it (cursor-agent)", asksYou: true)))
+                       .failure(CursorJudgeFailure("no Cursor CLI to judge it (cursor-agent)", asksYou: true, code: .missingCLI)))
         let unsigned = Command.Output(status: 1, stdout: Data(),
                                       stderr: Data("Error: Authentication required. Please run 'agent login' first, or set CURSOR_API_KEY environment variable.\n".utf8))
         XCTAssertEqual(judge(unsigned).judge("?"),
-                       .failure(CursorJudgeFailure("the Cursor CLI isn't signed in (cursor-agent login)", asksYou: true)))
+                       .failure(CursorJudgeFailure("the Cursor CLI isn't signed in (cursor-agent login)", asksYou: true, code: .signedOut)))
     }
 
     func testOtherFailuresAreTriedAgainLater() {
-        XCTAssertEqual(judge(nil).judge("?"), .failure(CursorJudgeFailure("no reply in 60 seconds")))
+        XCTAssertEqual(judge(nil).judge("?"), .failure(CursorJudgeFailure("no reply in 60 seconds", code: .judgeTimeout)))
         let broke = Command.Output(status: 1, stdout: Data(), stderr: Data("\nError: Network unreachable\n".utf8))
         XCTAssertEqual(judge(broke).judge("?"), .failure(CursorJudgeFailure("cursor-agent: Network unreachable")))
         XCTAssertEqual(judge(Command.Output(status: 2, stdout: Data())).judge("?"), .failure(CursorJudgeFailure("cursor-agent stopped (status 2)")))
         XCTAssertEqual(judge(ok(Self.printed("Rate limited", session: Self.session, isError: true))).judge("?"),
-                       .failure(CursorJudgeFailure("Rate limited")))
+                       .failure(CursorJudgeFailure("Rate limited", code: .judgeError)))
         XCTAssertEqual(judge(ok(Self.printed("  ", session: Self.session))).judge("?"), .failure(CursorJudgeFailure("an empty reply")))
         XCTAssertEqual(judge(ok("not json\n")).judge("?"), .failure(CursorJudgeFailure("no answer in its output")))
     }

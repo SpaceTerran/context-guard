@@ -443,6 +443,7 @@ What's different from Claude Code:
 | `~/.claude/context-guard/sessions/<id>.json` | the hooks: each chat's size, where its save message stands, and how compacting is going |
 | `~/.claude/context-guard/turns/<id>.json` | the hooks: whether the chat's latest turn is running |
 | `~/.claude/context-guard/muted/cursor-<id>.json` | the app and `context-guard watch`: a Cursor chat you stopped watching |
+| `~/.claude/context-guard/cursor.log` | the hooks: each step toward compacting a chat, and why one is waiting. Codes and the first 8 characters of the chat's id only, never anything from the chat. Stays on this Mac. At 1 MB it moves to `cursor.log.1` and starts again |
 
 ## Development
 

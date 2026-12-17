@@ -210,6 +210,7 @@ public enum TypingReach: Equatable, Sendable {
     case ready
     /// Not now: you're using the keyboard or mouse, or the screen is locked.
     case notNow
+    case inUse, locked, noPermission, unnamed
     /// Not where it can be typed into just now: a Cursor app chat that isn't open on this screen (its
     /// window is on another desktop, or it's closed). Looked for again while it waits.
     case notShown
@@ -251,8 +252,13 @@ public enum Compactor {
 
     /// The save message a follow-up would start for now, if there is one.
     public static func startableNonce(_ s: SessionState, now: Date) -> String? {
+        pendingNonce(s, now: now, finishingSaveTurn: false)
+    }
+
+    private static func pendingNonce(_ s: SessionState, now: Date, finishingSaveTurn: Bool) -> String? {
         guard s.phase == .sent, let nonce = s.sentNonce, let confirmed = s.confirmedAt,
-              s.followUp?.nonce != nonce, now.timeIntervalSince(confirmed) <= startWindow else { return nil }
+              s.followUp?.nonce != nonce,
+              now.timeIntervalSince(confirmed) <= startWindow || (s.hostKind == .cursor && finishingSaveTurn) else { return nil }
         return nonce
     }
 
@@ -263,6 +269,16 @@ public enum Compactor {
         return f.nonce
     }
 
+    /// A Cursor save can spend the whole start window inside the turn that confirmed it.
+    /// Its matching stop is the first chance to act. All other callers require a recent confirmation.
+    static func begin(_ s: inout SessionState, config: Config, watched: Bool, now: Date, finishingSaveTurn: Bool = false) {
+        guard let nonce = pendingNonce(s, now: now, finishingSaveTurn: finishingSaveTurn) else { return }
+        let manual = s.sendReason == .manual
+        if blocker(s, config: config, watched: watched, manual: manual) == nil {
+            s.followUp = FollowUp(nonce: nonce, manual: manual, now: now)
+        }
+    }
+
     /// One tick of the mod: move the follow-up along and say what the mod should do.
     public static func tick(_ s: inout SessionState, config: Config, watched: Bool, look: SessionLook, now: Date) -> ModAction {
         if var f = s.followUp, f.isBeforeCompacting, s.phase != .sent || s.sentNonce != f.nonce {
@@ -270,12 +286,7 @@ public enum Compactor {
             stop(&f, "a newer request replaced it", now: now)
             s.followUp = f
         }
-        if let nonce = startableNonce(s, now: now) {
-            let manual = s.sendReason == .manual
-            if blocker(s, config: config, watched: watched, manual: manual) == nil {
-                s.followUp = FollowUp(nonce: nonce, manual: manual, now: now)
-            }
-        }
+        begin(&s, config: config, watched: watched, now: now)
         guard var f = s.followUp, f.isActive else { return .none }
         if let blocked = blocker(s, config: config, watched: watched, manual: f.manual == true) {
             stop(&f, blocked, now: now)
@@ -331,7 +342,7 @@ public enum Compactor {
                     switch look.typing {
                     case .ready:
                         break
-                    case .notNow:
+                    case .notNow, .inUse, .locked:
                         return .none
                     case .notShown:
                         guard f.stage != .yours else { return .none }
@@ -343,7 +354,7 @@ public enum Compactor {
                             f.notShownSince = since
                         }
                         return .none
-                    case .never:
+                    case .never, .noPermission, .unnamed:
                         if f.stage != .yours {
                             set(&f, .yours, now: now)
                             f.note = "type \(host.compactCommand) in it"

@@ -583,7 +583,8 @@ public final class CodexAppLink: @unchecked Sendable {
                                         timeout: options.judgeTimeout)
             switch result {
             case .success(let text):
-                log.write("\(short(id)): \(model) answered in \(String(format: "%.1f", clock().timeIntervalSince(started))) s: \(text.prefix(160))")
+                let verdict = JudgeReply.parse(text)?.verdict.rawValue ?? "invalid"
+                log.write("\(short(id)): verdict=\(verdict)")
                 return runner.report(ModReport(sessionId: id, nonce: nonce, kind: .judged, mark: mark, text: text))
             case .failure(let e):
                 log.write("\(short(id)): the judge didn't answer: \(e)")

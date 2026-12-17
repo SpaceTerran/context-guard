@@ -28,7 +28,7 @@ final class CodexLinkTests: XCTestCase {
         o.inline = true
         o.judgeTimeout = 2
         let clock = self.clock
-        link = CodexLink(paths: paths, connector: FakeConnector(daemon), terminals: terminals, options: o, clock: { clock.now })
+        link = CodexLink(paths: paths, connector: FakeConnector(daemon), terminals: terminals, options: o, clock: { clock.now }, log: CodexLinkLog(url: paths.codexLinkLog))
         daemon.onEvent = { [weak link] in link?.handle($0) }
     }
 
@@ -103,6 +103,9 @@ final class CodexLinkTests: XCTestCase {
         XCTAssertEqual(daemon.calls("thread/compact/start").map { $0["threadId"]?.string }, [id])
         XCTAssertEqual(state?.followUp?.stage, .compacting)
         XCTAssertEqual(state?.followUp?.note, "pushed and saved")
+        let diagnostics = try String(contentsOf: paths.codexLinkLog, encoding: .utf8)
+        XCTAssertTrue(diagnostics.contains("verdict=ready"))
+        XCTAssertFalse(diagnostics.contains("pushed and saved"))
 
         try pass()
         XCTAssertEqual(daemon.calls("thread/compact/start").count, 1, "once")

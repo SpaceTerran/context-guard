@@ -16,6 +16,7 @@ import Foundation
 /// that shares its name with another one Cursor lists isn't typed into. A `/summarize` alone in the
 /// box is an earlier try's (or one you left there to compact): it's cleared, not kept as a draft.
 struct CursorAppTyping: Sendable {
+    var trusted: @Sendable () -> Bool = { AXIsProcessTrusted() }
     /// You've used no keyboard or mouse for this long.
     var idleNeeded: TimeInterval = 10
     /// Seconds since your last key press, click or mouse move.
@@ -33,8 +34,10 @@ struct CursorAppTyping: Sendable {
     /// Looks for the chat only when typing could start: while you're using the computer, or the screen
     /// is locked, it waits without looking.
     func reach(_ chat: CursorChatRef) -> TypingReach {
-        guard AXIsProcessTrusted(), let name = name(of: chat) else { return .never }
-        guard !locked(), idle() >= idleNeeded else { return .notNow }
+        guard trusted() else { return .noPermission }
+        guard let name = name(of: chat) else { return .unnamed }
+        guard !locked() else { return .locked }
+        guard idle() >= idleNeeded else { return .inUse }
         switch Session(pid: chat.pid).locate(chat: name, id: chat.id, namesakes: others(chat, name)) {
         case nil: return .notShown
         case .listed? where leftToYou.value: return .notShown
@@ -60,15 +63,23 @@ struct CursorAppTyping: Sendable {
         drive(chat) { s in
             // In one key event: the Agents window's slash menu takes focus from the box as soon as the
             // `/` opens it, and keys typed after that go to the menu, not the box.
-            guard s.type(Self.summarize), s.boxValue() == Self.summarize, let offer = s.summarizeOffered() else {
+            guard s.type(Self.summarize) else {
                 s.clearBox(typed: Self.summarize)
-                return .failed("Cursor didn't offer its Summarize command")
+                return .failed("Cursor didn't take the command text", reason: .typeCommand)
+            }
+            guard s.boxValue() == Self.summarize else {
+                s.clearBox(typed: Self.summarize)
+                return .failed("the command didn't reach the prompt box", reason: .verifyCommand)
+            }
+            guard let offer = s.summarizeOffered() else {
+                s.clearBox(typed: Self.summarize)
+                return .failed("Cursor didn't offer its Summarize command", reason: .offer)
             }
             // Return picks it: in the box, or on the menu's entry where the menu holds focus.
             if case .entry(let entry) = offer { s.entry = entry }
             guard s.key(Keys.returnKey) else {
                 s.clearBox(typed: Self.summarize)
-                return .failed("Cursor didn't let Summarize be picked")
+                return .failed("Cursor didn't let Summarize be picked", reason: .pick)
             }
             s.entry = nil
             // Editor windows start summarizing on that Return and empty the box. The Agents window's
@@ -80,34 +91,40 @@ struct CursorAppTyping: Sendable {
             case .completed:
                 guard s.key(Keys.returnKey) else {
                     s.clearBox(typed: Self.summarize)
-                    return .failed("Cursor didn't let Summarize be sent")
+                    return .failed("Cursor didn't let Summarize be sent", reason: .submit)
                 }
             case .unclear:
                 s.clearBox(typed: Self.summarize)
-                return .failed("Cursor didn't take the Summarize command")
+                return .failed("Cursor didn't take the Summarize command", reason: .accept)
             }
             let deadline = Date().addingTimeInterval(startWait)
             while !started() {
-                guard Date() < deadline else { return .failed("Cursor didn't start summarizing") }
+                guard Date() < deadline else { return .failed("Cursor didn't start summarizing", reason: .summaryTimeout) }
                 usleep(250_000)
             }
             guard let text = continueText().map(CursorTerminalTyping.oneLine), !text.isEmpty else { return .compacted(continued: false) }
             // Cursor holds it until the summary is done.
             usleep(300_000)
-            guard s.boxValue() == "", s.type(text), s.boxValue() == text, s.key(Keys.returnKey) else {
-                s.clearBox(typed: text)
-                return .compacted(continued: false)
-            }
-            return .compacted(continued: true)
+            let failure = Self.submit(text, in: s)
+            return .compacted(continued: failure == nil, failure: failure)
         }
     }
 
+    private static func submit(_ line: String, in s: Session) -> CursorReason? {
+        guard s.boxValue() == "" else { return .continueBox }
+        let reason: CursorReason
+        if !s.type(line) { reason = .typeContinue }
+        else if s.boxValue() != line { reason = .verifyContinue }
+        else if !s.key(Keys.returnKey) { reason = .submitContinue }
+        else { return nil }
+        s.clearBox(typed: line)
+        return s.interrupted ? .interrupted : reason
+    }
+
     func send(_ chat: CursorChatRef, text: String) -> CursorTypingResult {
-        let line = CursorTerminalTyping.oneLine(text)
-        return drive(chat) { s in
-            guard s.type(line), s.boxValue() == line, s.key(Keys.returnKey) else {
-                s.clearBox(typed: line)
-                return .failed("the text didn't land in Cursor's prompt box")
+        drive(chat) { s in
+            if let reason = Self.submit(CursorTerminalTyping.oneLine(text), in: s) {
+                return .failed("the text didn't land in Cursor's prompt box", reason: reason)
             }
             return .sent
         }
@@ -116,13 +133,13 @@ struct CursorAppTyping: Sendable {
     // MARK: - One activation
 
     private func drive(_ chat: CursorChatRef, _ body: (Session) -> CursorTypingResult) -> CursorTypingResult {
-        guard AXIsProcessTrusted() else { return .failed("Context Guard can't use Cursor's Accessibility permission") }
-        guard !locked() else { return .notNow("the screen is locked") }
-        guard idle() >= idleNeeded else { return .notNow("you're using the computer") }
-        guard let name = name(of: chat) else { return .failed("the chat has no name yet") }
-        guard let cursor = NSRunningApplication(processIdentifier: chat.pid) else { return .failed("Cursor isn't running") }
+        guard trusted() else { return .failed("Context Guard can't use Cursor's Accessibility permission", reason: .noPermission) }
+        guard !locked() else { return .notNow("the screen is locked", reason: .locked) }
+        guard idle() >= idleNeeded else { return .notNow("you're using the computer", reason: .inUse) }
+        guard let name = name(of: chat) else { return .failed("the chat has no name yet", reason: .unnamed) }
+        guard let cursor = NSRunningApplication(processIdentifier: chat.pid) else { return .failed("Cursor isn't running", reason: .appExited) }
         let s = Session(pid: chat.pid, idle: idle)
-        guard let place = s.locate(chat: name, id: chat.id, namesakes: others(chat, name)) else { return .notNow("the chat isn't open in Cursor") }
+        guard let place = s.locate(chat: name, id: chat.id, namesakes: others(chat, name)) else { return .notNow("the chat isn't open in Cursor", reason: .notFound) }
         if case .shown(_, let box) = place {
             s.box = box
             guard Self.emptyOrLeftover(s.boxValue()) else { return .draft }
@@ -145,14 +162,14 @@ struct CursorAppTyping: Sendable {
         var opened = 0
         defer { if opened > 0, s.untouched() { s.goBack(to: shownBefore, in: place.window, opened: opened) } }
         if case .listed(let window, let rows, let search) = place {
-            guard s.waitForFront() else { return .failed("Cursor didn't come to the front") }
+            guard s.waitForFront() else { return .failed("Cursor didn't come to the front", reason: .activate) }
             shownBefore = Session.showing(window)
             s.box = s.open(chat.id, named: name, in: window, rows: rows, search: search, opened: &opened)
             if s.box == nil {
-                if s.interrupted { return .notNow("you started using the computer") }
-                guard rows.isEmpty else { return .failed("Cursor didn't show the chat when it was picked in the sidebar") }
+                if s.interrupted { return .notNow("you started using the computer", reason: .interrupted) }
+                guard rows.isEmpty else { return .failed("Cursor didn't show the chat when it was picked in the sidebar", reason: .sidebar) }
                 leftToYou.missed()
-                return .notNow("the Agents window's Search doesn't have the chat")
+                return .notNow("the Agents window's Search doesn't have the chat", reason: .search)
             }
             guard Self.emptyOrLeftover(s.boxValue()) else {
                 leftToYou.draft()
@@ -162,7 +179,7 @@ struct CursorAppTyping: Sendable {
         if case .tab(let window, let tab) = place {
             let before = Session.selectedBeside(tab)
             guard AXUIElementPerformAction(tab, kAXPressAction as CFString) == .success else {
-                return .failed("Cursor didn't bring the chat's tab to the front")
+                return .failed("Cursor didn't bring the chat's tab to the front", reason: .selectTab)
             }
             tabBack = before
             let deadline = Date().addingTimeInterval(3)
@@ -171,17 +188,17 @@ struct CursorAppTyping: Sendable {
                     s.box = box
                     break
                 }
-                guard Date() < deadline else { return .failed("Cursor didn't show the chat when its tab was picked") }
+                guard Date() < deadline else { return .failed("Cursor didn't show the chat when its tab was picked", reason: .showTab) }
                 usleep(150_000)
             }
             guard Self.emptyOrLeftover(s.boxValue()) else { return .draft }
         }
-        guard let box = s.box else { return .failed("the chat's prompt box wasn't found") }
+        guard let box = s.box else { return .failed("the chat's prompt box wasn't found", reason: .missingBox) }
         AXUIElementSetAttributeValue(box, kAXFocusedAttribute as CFString, kCFBooleanTrue)
         let deadline = Date().addingTimeInterval(3)
         while !s.stillHere() {
-            if s.interrupted { return .notNow("you started using the computer") }
-            guard Date() < deadline else { return .failed("Cursor didn't put the chat's prompt box in focus") }
+            if s.interrupted { return .notNow("you started using the computer", reason: .interrupted) }
+            guard Date() < deadline else { return .failed("Cursor didn't put the chat's prompt box in focus", reason: .focus) }
             usleep(150_000)
             AXUIElementSetAttributeValue(box, kAXFocusedAttribute as CFString, kCFBooleanTrue)
         }
@@ -189,7 +206,7 @@ struct CursorAppTyping: Sendable {
         if s.boxValue() == Self.summarize { s.clearBox(typed: Self.summarize) }
         guard s.boxValue() == "" else { return .draft }
         let result = body(s)
-        if s.interrupted, case .failed = result { return .notNow("you started using the computer") }
+        if s.interrupted, case .failed = result { return .notNow("you started using the computer", reason: .interrupted) }
         return result
     }
 

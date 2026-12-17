@@ -74,7 +74,7 @@ final class CursorTypingLiveTests: XCTestCase {
         let result = t.compact(chat, started: { false }, continueText: { nil })
         print("LIVE RESULT:", result)
         XCTAssertTrue(touched.value, "/summarize began to land")
-        XCTAssertEqual(result, .notNow("you started using the computer"))
+        XCTAssertEqual(result, .notNow("you started using the computer", reason: .interrupted))
         usleep(500_000)
         XCTAssertEqual(CursorAppTyping.frontApp()?.processIdentifier, before, "focus went back")
         let s = CursorAppTyping.Session(pid: pid)

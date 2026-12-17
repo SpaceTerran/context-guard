@@ -40,7 +40,7 @@ public struct CursorAutoJudge: CursorJudging {
 
     public func judge(_ prompt: String) -> Result<String, CursorJudgeFailure> {
         guard let cli = Command.find("cursor-agent", environment: environment) else {
-            return .failure(CursorJudgeFailure("no Cursor CLI to judge it (cursor-agent)", asksYou: true))
+            return .failure(CursorJudgeFailure("no Cursor CLI to judge it (cursor-agent)", asksYou: true, code: .missingCLI))
         }
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         // Cursor files a folder's chats under its real path (/private/var/…, not /var/…).
@@ -52,7 +52,7 @@ public struct CursorAutoJudge: CursorJudging {
         let out = runner(cli, args, env, workspace, Data(prompt.utf8))
         let answer = out.flatMap { Self.parse($0.text) }
         sweep(workspace, own: answer?.sessionId)
-        guard let out else { return .failure(CursorJudgeFailure("no reply in \(Int(Self.timeout)) seconds")) }
+        guard let out else { return .failure(CursorJudgeFailure("no reply in \(Int(Self.timeout)) seconds", code: .judgeTimeout)) }
         return Self.result(out, answer)
     }
 
@@ -78,14 +78,14 @@ public struct CursorAutoJudge: CursorJudging {
             let said = out.errorText.split(whereSeparator: \.isNewline)
                 .map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty } ?? ""
             if said.contains("Authentication required") || said.contains("agent login") {
-                return .failure(CursorJudgeFailure("the Cursor CLI isn't signed in (cursor-agent login)", asksYou: true))
+                return .failure(CursorJudgeFailure("the Cursor CLI isn't signed in (cursor-agent login)", asksYou: true, code: .signedOut))
             }
             let why = said.hasPrefix("Error: ") ? String(said.dropFirst(7)) : said
             if !why.isEmpty { return .failure(CursorJudgeFailure("cursor-agent: \(why.prefix(120))")) }
             return .failure(CursorJudgeFailure(out.status == 0 ? "no answer in its output" : "cursor-agent stopped (status \(out.status))"))
         }
         guard !answer.isError else {
-            return .failure(CursorJudgeFailure(answer.text.isEmpty ? "it reported an error" : String(answer.text.prefix(120))))
+            return .failure(CursorJudgeFailure(answer.text.isEmpty ? "it reported an error" : String(answer.text.prefix(120)), code: .judgeError))
         }
         guard !answer.text.isEmpty else { return .failure(CursorJudgeFailure("an empty reply")) }
         return .success(answer.text)

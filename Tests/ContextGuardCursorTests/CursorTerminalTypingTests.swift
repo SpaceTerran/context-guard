@@ -279,20 +279,20 @@ final class CursorTerminalTypingTests: XCTestCase {
     func testWaitsWhileTheCLIAsksSomething() throws {
         let pane = FakePane()
         pane.blocked = true
-        XCTAssertEqual(typing(pane).compact(tmuxChat, started: { pane.started }), .notNow("the Cursor CLI isn't showing its prompt"))
+        XCTAssertEqual(typing(pane).compact(tmuxChat, started: { pane.started }), .notNow("the Cursor CLI isn't showing its prompt", reason: .promptMissing))
     }
 
     func testTakesBackWhatItTypedWhenSummarizeIsNotOffered() throws {
         let pane = FakePane()
         pane.offersSummarize = false
-        XCTAssertEqual(typing(pane).compact(tmuxChat, started: { pane.started }), .failed("the Cursor CLI didn't offer its /summarize command"))
+        XCTAssertEqual(typing(pane).compact(tmuxChat, started: { pane.started }), .failed("the Cursor CLI didn't offer its /summarize command", reason: .offer))
         XCTAssertEqual(pane.box, "")
         XCTAssertFalse(pane.calls.contains { $0.last == "Enter" })
     }
 
     func testSaysWhenTheSummaryDidNotStart() throws {
         let pane = FakePane()
-        XCTAssertEqual(typing(pane).compact(tmuxChat, started: { false }), .failed("the Cursor CLI didn't start summarizing"))
+        XCTAssertEqual(typing(pane).compact(tmuxChat, started: { false }), .failed("the Cursor CLI didn't start summarizing", reason: .summaryTimeout))
     }
 
     func testSendsThroughHerdr() throws {
@@ -326,11 +326,11 @@ final class CursorTerminalTypingTests: XCTestCase {
         let pane = FakePane()
         let chat = CursorChatRef(id: "c", name: "Chat", surface: .cli, pid: 7)
         XCTAssertEqual(typing(pane).reach(chat), .never)
-        XCTAssertEqual(typing(pane).compact(chat, started: { true }), .failed("Context Guard can't reach the chat's terminal"))
-        // herdr isn't installed (no herdr on this PATH).
+        XCTAssertEqual(typing(pane).compact(chat, started: { true }), .failed("Context Guard can't reach the chat's terminal", reason: .noTerminal))
+        // Simulate a missing executable even when the fallback search finds a local installation.
         let herdrChat = CursorChatRef(id: "c", name: "Chat", surface: .cli, pid: 7, terminal: CursorTerminal(kind: .herdr, pane: "w1:p1"))
         var t = typing(pane)
-        t.environment = ["PATH": "/nonexistent", "HOME": "/nonexistent"]
+        t.find = { _, _, _ in nil }
         XCTAssertEqual(t.reach(herdrChat), .never)
         XCTAssertTrue(pane.calls.isEmpty)
     }
