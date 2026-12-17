@@ -1,7 +1,7 @@
 import Foundation
 
 /// The Cursor hook events Context Guard runs on.
-public enum CursorEvent: String, Sendable, CaseIterable {
+public enum CursorEvent: String, Encodable, Sendable, CaseIterable {
     /// A prompt is about to go in: yours, a hook's follow-up, or the continue message. A turn starts.
     case beforeSubmitPrompt
     /// A tool finished inside a turn: the save message can go in here, mid-turn.
@@ -185,15 +185,15 @@ public struct CursorChatRef: Equatable, Sendable {
 public enum CursorTypingResult: Equatable, Sendable {
     /// `/summarize` went in and Cursor began summarizing; `continued`: the continue message went in
     /// after it (Cursor sends it once the summary is done).
-    case compacted(continued: Bool)
+    case compacted(continued: Bool, failure: CursorReason? = nil)
     /// The prompt went in.
     case sent
     /// The prompt box had text in it: nothing was typed.
     case draft
     /// Not now (you're using the computer, or the chat is working): nothing was typed.
-    case notNow(String)
+    case notNow(String, reason: CursorReason = .inUse)
     /// It didn't work, and why. Nothing was sent.
-    case failed(String)
+    case failed(String, reason: CursorReason = .typingFailed)
 }
 
 /// Types into a Cursor chat, as you would. In the app it runs inside a Cursor hook, so it uses
@@ -240,7 +240,9 @@ public struct CursorJudgeFailure: Error, Equatable, Sendable {
     /// No judge can answer until you do something (the Cursor CLI isn't installed or signed in): you
     /// are asked instead, with `reason`, rather than the judge being tried again.
     public var asksYou: Bool
-    public init(_ reason: String, asksYou: Bool = false) {
+    public var code: CursorReason
+    public init(_ reason: String, asksYou: Bool = false, code: CursorReason = .judgeFailed) {
+        self.code = code
         self.reason = reason
         self.asksYou = asksYou
     }
@@ -290,8 +292,14 @@ public struct CursorRunner: Sendable {
 
     public func handle(_ input: CursorHookInput, look: CursorChatLook) -> CursorReply {
         let id = input.conversationId
-        guard look.surface != nil, let event = CursorEvent(rawValue: input.event), Paths.isValidSessionID(id),
+        guard let event = CursorEvent(rawValue: input.event), Paths.isValidSessionID(id),
               (try? paths.ensureDirectories()) != nil else { return .none }
+        let log = CursorLog(paths: paths, id: id)
+        log.record(.hookStart, hook: event)
+        var holding = false
+        var exitReason: CursorReason?
+        defer { if !holding { log.record(.hookEnd, hook: event, reason: exitReason) } }
+        guard look.surface != nil else { exitReason = .unrecognized; return .none }
         // A chat Context Guard never saw a turn of has nothing to end.
         if event == .sessionEnd, SessionState.load(id, paths) == nil { return .none }
         let now = clock()
@@ -300,15 +308,26 @@ public struct CursorRunner: Sendable {
         if event == .beforeSubmitPrompt, SessionState.load(id, paths).map({ $0.hostKind == .cursor }) ?? true {
             try? TurnRecord(active: true, at: now).save(for: id, paths)
         }
-        guard let lock = FileLock.acquire(paths.lockFile(id), timeout: event == .stop ? 2 : lockTimeout) else { return .none }
+        guard let lock = FileLock.acquire(paths.lockFile(id), timeout: event == .stop ? 2 : lockTimeout) else {
+            exitReason = .sessionBusy
+            return .none
+        }
         defer { lock.release() }
 
         var s = SessionState.load(id, paths) ?? SessionState(sessionId: id, host: .cursor, now: now)
         // Another tool's session is never Cursor's hooks' to touch.
-        guard s.hostKind == .cursor else { return .none }
+        guard s.hostKind == .cursor else { exitReason = .unrecognized; return .none }
+        let before = s
         s.updatedAt = now
         s.lastEvent = input.event
         note(&s, input, look)
+        if event == .beforeSubmitPrompt { s.cursorChat?.waitReason = nil }
+        // Consume the proof once. A later prompt, a different generation or a closed chat
+        // must never re-open the start window for an earlier save.
+        let sameTurn = input.generationId == s.cursorChat?.confirmedTurn && input.generationId?.isEmpty == false
+        if event != .postToolUse || !sameTurn {
+            s.cursorChat?.confirmedTurn = nil
+        }
         let config = Config.load(paths)
 
         switch event {
@@ -317,7 +336,7 @@ public struct CursorRunner: Sendable {
             s.endedAt = now
             s.endReason = input.reason
             s.waiterToken = nil
-            try? s.save(paths)
+            exitReason = (try? s.save(paths)) == nil ? .stateWrite : .closed
             return .none
         case .preCompact:
             compactionStarted(&s, input, now: now)
@@ -341,7 +360,11 @@ public struct CursorRunner: Sendable {
 
         let resolved = config.resolved(for: s)
         Engine.apply(Answer.load(id, paths), to: &s)
-        Engine.advance(&s, config: resolved, watched: !Mute.isMuted(s, paths), now: now)
+        let watched = !Mute.isMuted(s, paths)
+        Engine.advance(&s, config: resolved, watched: watched, now: now)
+        if event == .stop, sameTurn, s.cursorChat?.turnCutShort != true {
+            Compactor.begin(&s, config: config, watched: watched, now: now, finishingSaveTurn: true)
+        }
 
         var reply = CursorReply.none
         switch event {
@@ -372,7 +395,25 @@ public struct CursorRunner: Sendable {
             break
         }
         // Unrecorded means it could go out twice, so a failed save sends nothing.
-        guard (try? s.save(paths)) != nil else { return .none }
+        guard (try? s.save(paths)) != nil else { exitReason = .stateWrite; return .none }
+        log.changes(from: before, to: s, now: now)
+        if event == .preCompact {
+            log.record(.summaryStarted, reason: input.trigger == "auto" ? .auto : .manual, stage: s.followUp?.stage)
+        }
+        if event == .stop {
+            if case .hold = reply {
+                holding = true
+                log.record(.holding, stage: s.followUp?.stage)
+            } else if case .followUp = reply, s.sentVia == nil {
+                log.record(.continued, stage: s.followUp?.stage)
+            }
+            if !s.guarded { exitReason = look.helper ? .helper : .unguarded }
+            if s.cursorChat?.turnCutShort == true { log.record(.skipped, reason: .cutShort) }
+            if s.phase == .sent, s.followUp?.nonce != s.sentNonce, !holding || Compactor.startableNonce(s, now: now) == nil {
+                let reason: CursorReason = !s.guarded ? .unguarded : s.confirmedAt == nil ? .unconfirmed : .stale
+                log.record(.skipped, reason: reason, seconds: s.confirmedAt.map { now.timeIntervalSince($0) })
+            }
+        }
         return reply
     }
 
@@ -470,7 +511,11 @@ public struct CursorRunner: Sendable {
     /// in the transcript, it was dropped.
     func promptSent(_ s: inout SessionState, _ input: CursorHookInput) {
         guard s.phase == .sent, s.confirmedAt == nil, s.sentVia == .turn, let nonce = s.sentNonce else { return }
-        if (input.prompt ?? "").contains(nonce) || prompted(s, nonce) {
+        if (input.prompt ?? "").contains(nonce) {
+            s.confirmedAt = clock()
+            s.cursorChat?.confirmedTurn = input.generationId
+        } else if prompted(s, nonce) {
+            // Evidence of an earlier prompt says nothing about the current generation.
             s.confirmedAt = clock()
         } else {
             Engine.unclaim(&s)
@@ -498,6 +543,7 @@ public struct CursorRunner: Sendable {
         switch event {
         case .postToolUse where sameTurn:
             s.confirmedAt = clock()
+            s.cursorChat?.confirmedTurn = turn
         case .stop where sameTurn:
             if (input.status ?? "completed") == "completed" {
                 s.confirmedAt = clock()
@@ -516,6 +562,8 @@ public struct CursorRunner: Sendable {
     func claim(_ s: inout SessionState, via channel: DeliveryChannel, turn: String?, config: Config, now: Date) -> String? {
         guard let text = Engine.claimDelivery(&s, via: channel, config: config, nonce: Engine.makeNonce(), now: now) else { return nil }
         s.confirmedOffset = s.transcriptPath.flatMap(Self.size)
+        s.cursorChat?.confirmedTurn = nil
+        s.cursorChat?.waitReason = nil
         s.cursorChat?.stepTurn = channel == .step ? turn : nil
         return text
     }
@@ -532,7 +580,16 @@ public struct CursorRunner: Sendable {
     /// it has saved. nil: nothing to send.
     public func hold(sessionId id: String, token: String, maxDuration: TimeInterval, poll: TimeInterval = 2,
                      typing: any CursorTyping, judge: any CursorJudging, chats: any CursorChatChecking) -> String? {
-        let deadline = clock().addingTimeInterval(maxDuration)
+        let log = CursorLog(paths: paths, id: id)
+        let started = clock()
+        let deadline = started.addingTimeInterval(maxDuration)
+        var exitReason: CursorReason? = .replaced
+        defer { log.record(.hookEnd, hook: .stop, reason: exitReason, seconds: clock().timeIntervalSince(started)) }
+        var lastSkip: CursorReason?
+        func skipped(_ reason: CursorReason?) {
+            if let reason, reason != lastSkip { log.record(.skipped, reason: reason) }
+            lastSkip = reason
+        }
         let changed = DispatchSemaphore(value: 0)
         let watcher = FolderWatcher(paths.answersDir) { changed.signal() }
         defer { withExtendedLifetime(watcher) {} }
@@ -545,16 +602,21 @@ public struct CursorRunner: Sendable {
             again = false
             let now = clock()
             if now >= deadline {
+                exitReason = .timeout
                 release(id, token: token)
                 return nil
             }
             // Cheap checks without the lock.
-            guard let snap = SessionState.load(id, paths), snap.waiterToken == token, !snap.ended else { return nil }
+            guard let snap = SessionState.load(id, paths) else { exitReason = .stateUnavailable; return nil }
+            guard !snap.ended else { exitReason = .closed; return nil }
+            guard snap.waiterToken == token else { return nil }
             guard let facts = snap.cursorChat, let pid = facts.pid, probe.isRunning(pid, startedAt: facts.start) else {
+                exitReason = .appExited
                 release(id, token: token)
                 return nil
             }
             if let turn = TurnRecord.load(id, paths), turn.active, turn.at >= (snap.waiterSince ?? .distantPast) {
+                exitReason = .newTurn
                 // A new turn started; its own stop hook takes over.
                 release(id, token: token)
                 return nil
@@ -564,7 +626,10 @@ public struct CursorRunner: Sendable {
                 lookUpAt = now.addingTimeInterval(standingEvery)
                 if let standing = chats.standing(chat), standing != .open {
                     // No hook says so: the chat ends here, as a closed one does.
-                    if ended(id, token: token, why: standing) { return nil }
+                    if ended(id, token: token, why: standing) {
+                        exitReason = standing == .archived ? .archived : .deleted
+                        return nil
+                    }
                     lookUpAt = now
                 }
             }
@@ -574,6 +639,7 @@ public struct CursorRunner: Sendable {
             var look = SessionLook(activity: .idle, quiet: true)
             look.draft = snap.cursorChat?.draftAt.map { now.timeIntervalSince($0) < Self.draftRecheck } ?? false
             // Asked only when typing is next: finding the chat on screen takes a moment.
+            var obstacle: CursorReason?
             var turnToType: FileLock?
             defer { turnToType?.release() }
             if let f = snap.followUp, f.verdict == .ready || f.stage == .continuing {
@@ -581,16 +647,24 @@ public struct CursorRunner: Sendable {
                 if chat.surface == .app { turnToType = FileLock.acquire(paths.typingLock, timeout: 0) }
                 if chat.surface == .app, turnToType == nil {
                     look.typing = .notNow
+                    obstacle = .typingBusy
                 } else if now < lookForChatAt {
                     look.typing = .notShown
                 } else {
                     look.typing = typing.reach(chat)
                     if look.typing == .notShown { lookForChatAt = now.addingTimeInterval(notShownRecheck) }
                 }
-                if look.typing == .ready, let until = facts.typingWaitUntil, now < until { look.typing = .notNow }
+                if look.typing == .ready, let until = facts.typingWaitUntil, now < until {
+                    look.typing = .notNow
+                    obstacle = .cooldown
+                }
+                obstacle = obstacle ?? look.typing.reason
             }
             // A CLI chat's continue message goes in through the stop that ends its summary.
-            if chat.surface == .cli, snap.followUp?.stage == .continuing { look.typing = .never }
+            if chat.surface == .cli, snap.followUp?.stage == .continuing {
+                look.typing = .never
+                obstacle = .summaryStop
+            }
             if let path = snap.transcriptPath, let attrs = try? FileManager.default.attributesOfItem(atPath: path) {
                 look.transcriptSize = (attrs[.size] as? NSNumber)?.uint64Value
                 look.lastWrite = attrs[.modificationDate] as? Date
@@ -603,7 +677,10 @@ public struct CursorRunner: Sendable {
                 }
             }
 
-            guard let lock = FileLock.acquire(paths.lockFile(id), timeout: 1) else { continue }
+            guard let lock = FileLock.acquire(paths.lockFile(id), timeout: 1) else {
+                skipped(.sessionBusy)
+                continue
+            }
             guard var s = SessionState.load(id, paths), s.waiterToken == token, !s.ended else {
                 lock.release()
                 return nil
@@ -621,36 +698,63 @@ public struct CursorRunner: Sendable {
                 s.waiterToken = nil
             } else {
                 action = Compactor.tick(&s, config: config, watched: watched, look: look, now: now)
+                let reason = Self.waitReason(s, look: look, obstacle: obstacle, now: now)
+                s.cursorChat?.waitReason = reason
             }
             if s != before {
                 s.updatedAt = now
                 if (try? s.save(paths)) == nil {
                     lock.release()
+                    skipped(.stateWrite)
                     continue
                 }
             }
             lock.release()
-            if let text { return text }
+            log.changes(from: before, to: s, now: now, watched: watched, enabled: config.enabled)
+            if let text { exitReason = .betweenTurns; return text }
+            if s.phase == .sent, s.sentNonce != s.followUp?.nonce {
+                if s.confirmedAt == nil { skipped(.unconfirmed) }
+                else if !s.guarded { skipped(.unguarded) }
+                else if !watched { skipped(.muted) }
+                else if !config.enabled { skipped(.disabled) }
+                else { skipped(.stale) }
+            } else { skipped(nil) }
 
             switch action {
             case .none:
                 break
             case .judge(let nonce, let mark, let prompt):
+                log.record(.judging, stage: s.followUp?.stage)
+                let asked = clock()
                 let report: ModReport
+                var reason: CursorReason?
                 switch judge.judge(prompt) {
-                case .success(let reply): report = ModReport(sessionId: id, nonce: nonce, kind: .judged, mark: mark, text: reply)
+                case .success(let reply):
+                    report = ModReport(sessionId: id, nonce: nonce, kind: .judged, mark: mark, text: reply)
                 case .failure(let why) where why.asksYou:
+                    reason = why.code
                     report = ModReport(sessionId: id, nonce: nonce, kind: .judged, mark: mark, text: why.reply)
-                case .failure(let why): report = ModReport(sessionId: id, nonce: nonce, kind: .judgeFailed, error: why.reason)
+                case .failure(let why):
+                    reason = why.code
+                    report = ModReport(sessionId: id, nonce: nonce, kind: .judgeFailed, error: why.reason)
                 }
-                again = update(id) { s, now in Compactor.apply(report, to: &s, now: now) } ?? false
+                again = update(id) { s, now in
+                    let next = Compactor.apply(report, to: &s, now: now)
+                    let verdict = report.text.flatMap { JudgeReply.parse($0)?.verdict }
+                    log.record(.judged, reason: reason ?? (verdict == nil ? .invalidVerdict : nil), stage: s.followUp?.stage,
+                               verdict: verdict,
+                               count: s.followUp?.judgeFailures, seconds: now.timeIntervalSince(asked))
+                    return next
+                } ?? false
             case .compact(let nonce):
+                log.record(.typing, stage: .compacting, count: s.followUp?.compactAttempts)
                 let since = clock()
                 let paths = self.paths
                 let result = typing.compact(chat, started: { Self.compactionSeen(id, since: since, paths) },
                                             continueText: { self.claimContinue(id, nonce: nonce) })
                 typed(result, id: id, nonce: nonce)
             case .continue(let nonce, let text):
+                log.record(.typing, stage: .continuing, count: s.followUp.map { $0.continueFailures + 1 })
                 typed(typing.send(chat, text: text), id: id, nonce: nonce, continuing: true)
             }
         }
@@ -691,10 +795,15 @@ public struct CursorRunner: Sendable {
 
     /// Folds in how typing went.
     func typed(_ result: CursorTypingResult, id: String, nonce: String, continuing: Bool = false) {
+        let log = CursorLog(paths: paths, id: id)
         _ = update(id) { s, now in
             var c = s.cursorChat ?? CursorFacts()
             switch result {
-            case .compacted(let continued):
+            case .compacted(let continued, let failure):
+                if continued { log.record(.continued, stage: .done) }
+                else if let failure {
+                    log.record(.typingFailed, reason: failure, stage: .continuing)
+                }
                 c.typingProblem = nil
                 c.typingProblemAt = nil
                 // The continue message was marked as sent but didn't go in: it's tried again.
@@ -703,17 +812,20 @@ public struct CursorRunner: Sendable {
                                               error: "the continue message couldn't be typed"), to: &s, now: now)
                 }
             case .sent:
+                log.record(.continued, stage: .done)
                 c.typingProblem = nil
                 c.typingProblemAt = nil
             case .draft:
                 c.draftAt = now
+                c.waitReason = .draft
                 if continuing {
                     // What you typed comes first; the rest is yours (`Compactor`: took over).
                     Compactor.apply(ModReport(sessionId: id, nonce: nonce, kind: .continueFailed, error: "you were typing"), to: &s, now: now)
                 } else {
                     Compactor.apply(ModReport(sessionId: id, nonce: nonce, kind: .compactDeferred), to: &s, now: now)
                 }
-            case .notNow:
+            case .notNow(_, let reason):
+                c.waitReason = reason
                 c.typingWaitUntil = now.addingTimeInterval(Self.notNowWait)
                 if continuing {
                     s.followUp?.stage = .continuing
@@ -721,7 +833,8 @@ public struct CursorRunner: Sendable {
                 } else {
                     Compactor.apply(ModReport(sessionId: id, nonce: nonce, kind: .compactDeferred), to: &s, now: now)
                 }
-            case .failed(let why):
+            case .failed(let why, let reason):
+                log.record(.typingFailed, reason: reason, stage: continuing ? .continuing : .compacting)
                 c.typingProblem = why
                 c.typingProblemAt = now
                 Compactor.apply(ModReport(sessionId: id, nonce: nonce, kind: continuing ? .continueFailed : .compactFailed, error: why),
@@ -733,15 +846,23 @@ public struct CursorRunner: Sendable {
     }
 
     func update<T>(_ id: String, _ change: (inout SessionState, Date) -> T) -> T? {
-        guard Paths.isValidSessionID(id), let lock = FileLock.acquire(paths.lockFile(id), timeout: 2) else { return nil }
+        let log = CursorLog(paths: paths, id: id)
+        guard Paths.isValidSessionID(id), let lock = FileLock.acquire(paths.lockFile(id), timeout: 2) else {
+            log.record(.skipped, reason: .sessionBusy)
+            return nil
+        }
         defer { lock.release() }
-        guard var s = SessionState.load(id, paths), s.hostKind == .cursor else { return nil }
+        guard var s = SessionState.load(id, paths), s.hostKind == .cursor else {
+            log.record(.skipped, reason: .stateUnavailable)
+            return nil
+        }
         let now = clock()
         let before = s
         let out = change(&s, now)
         if s != before {
             s.updatedAt = now
-            guard (try? s.save(paths)) != nil else { return nil }
+            guard (try? s.save(paths)) != nil else { log.record(.skipped, reason: .stateWrite); return nil }
+            log.changes(from: before, to: s, now: now)
         }
         return out
     }

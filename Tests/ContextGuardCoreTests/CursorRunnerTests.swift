@@ -193,7 +193,7 @@ final class CursorRunnerTests: XCTestCase {
 
     /// A chat at 130k of 200k (65%) that you said Yes to, with the save message sent between turns and
     /// in its transcript as the next prompt. Returns the save message's tag.
-    func askAndSend() throws -> String {
+    func askAndSend(saveDuration: TimeInterval = 0, differentStop: Bool = false) throws -> String {
         try configure()
         guard case .hold = turn("Add a settings screen", reply: "Added it.", tokens: 130_000) else {
             XCTFail("a guarded chat waits after its turn")
@@ -216,6 +216,8 @@ final class CursorRunnerTests: XCTestCase {
         }
         log.append(CursorLine.prompt(text), CursorLine.tool("Shell", ["command": "git push"]),
                    CursorLine.reply("Pushed and saved. Ready for compaction."), CursorLine.turnEnded())
+        clock.advance(saveDuration)
+        if differentStop { turnNumber += 1 }
         guard case .hold = call(.stop, tokens: 140_000, status: "completed") else {
             XCTFail("it waits again after saving")
             return ""
@@ -349,6 +351,54 @@ final class CursorRunnerTests: XCTestCase {
     }
 
     // MARK: - Judge, compact, continue
+
+    func testElevenMinuteSaveTurn() throws {
+        _ = try askAndSend(saveDuration: 11 * 60)
+        try checkSavedTurn()
+    }
+
+    func testNineMinuteSaveTurn() throws {
+        _ = try askAndSend(saveDuration: 9 * 60)
+        try checkSavedTurn()
+    }
+
+    func testElevenMinutesAfterMidTurnConfirmation() throws {
+        try configure()
+        turnNumber += 1
+        call(.beforeSubmitPrompt, prompt: "Start")
+        log.append(CursorLine.prompt("Start"))
+        call(.postToolUse, tokens: 130_000)
+        try answer(.yes)
+        guard case .context = call(.postToolUse, tokens: 131_000) else { return XCTFail("expected a mid-turn save") }
+        call(.postToolUse, tokens: 132_000)
+        XCTAssertNotNil(state?.confirmedAt)
+        clock.advance(11 * 60)
+        log.append(CursorLine.reply("Saved."), CursorLine.turnEnded())
+        call(.stop, tokens: 140_000, status: "completed")
+        try settle()
+        try checkSavedTurn()
+    }
+
+    private func checkSavedTurn() throws {
+        XCTAssertNotNil(state?.confirmedAt)
+        typing.onSummarize = { [self] in call(.preCompact, trigger: "manual", contextTokens: 140_000) }
+        XCTAssertNil(hold(0.4))
+        XCTAssertEqual(judge.prompts.count, 1)
+        XCTAssertEqual(typing.compacts.count, 1)
+        XCTAssertEqual(typing.typed, [Config.defaultContinueMessage])
+        XCTAssertEqual(state?.followUp?.stage, .done)
+    }
+
+    func testUnrelatedStopCannotReviveAnOldSave() throws {
+        _ = try askAndSend(saveDuration: 11 * 60, differentStop: true)
+        XCTAssertNil(hold(0.25))
+        XCTAssertTrue(judge.prompts.isEmpty)
+        XCTAssertNil(state?.followUp)
+        turnNumber -= 1
+        call(.stop, tokens: 140_000)
+        XCTAssertNil(hold(0.25))
+        XCTAssertNil(state?.followUp, "a late duplicate stop cannot pick it up either")
+    }
 
     func testTheAppChatIsJudgedCompactedAndContinued() throws {
         let nonce = try askAndSend()

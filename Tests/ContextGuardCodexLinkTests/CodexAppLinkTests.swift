@@ -44,7 +44,7 @@ final class CodexAppLinkTests: XCTestCase {
         o.judgeTimeout = 2
         let clock = self.clock
         let link = CodexAppLink(paths: paths, connector: NoCodexApp(), launcher: launcher, codexHome: codexHome,
-                                drivers: drivers, options: o, clock: { clock.now }, judgeFolder: dir.file("judge"))
+                                drivers: drivers, options: o, clock: { clock.now }, log: CodexLinkLog(url: paths.codexLinkLog), judgeFolder: dir.file("judge"))
         let gen = link.newConnection()
         connection = CodexAppConnection(transport: app.router.client) { [weak link] in link?.handle($0, from: gen) }
         XCTAssertEqual(try connection.start(timeout: 2), FakeCodexApp.me)
@@ -362,6 +362,9 @@ final class CodexAppLinkTests: XCTestCase {
         XCTAssertEqual(compact["params"], CodexAppRequests.compact(id))
         XCTAssertEqual(state?.followUp?.stage, .compacting)
         XCTAssertEqual(state?.followUp?.note, "pushed and saved")
+        let diagnostics = try String(contentsOf: paths.codexLinkLog, encoding: .utf8)
+        XCTAssertTrue(diagnostics.contains("verdict=ready"))
+        XCTAssertFalse(diagnostics.contains("pushed and saved"))
 
         setStatus("active")
         pass()

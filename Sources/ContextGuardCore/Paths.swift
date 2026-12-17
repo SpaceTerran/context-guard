@@ -57,6 +57,9 @@ public struct Paths: Sendable, Equatable {
     /// What `context-guard codex` did, newest last (kept under a megabyte, the older part in `.1`).
     public var codexLinkLog: URL { root.appendingPathComponent("codex-link.log") }
 
+    public var cursorLog: URL { root.appendingPathComponent("cursor.log") }
+    var cursorLogLock: URL { root.appendingPathComponent("cursor.log.lock") }
+
     public func ensureDirectories() throws {
         let fm = FileManager.default
         for dir in [root, sessionsDir, answersDir, mutedDir, turnsDir] {

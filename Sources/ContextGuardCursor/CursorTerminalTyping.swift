@@ -156,6 +156,7 @@ enum CursorCLIScreen {
 /// front, and it never types over text in the box.
 struct CursorTerminalTyping: Sendable {
     var environment: [String: String]
+    var find: @Sendable (String, [String: String], [String]) -> URL? = { Command.find($0, environment: $1, also: $2) }
     /// How long Cursor gets to start summarizing after Return.
     var startWait: TimeInterval = 12
     var pause: @Sendable (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) }
@@ -169,42 +170,42 @@ struct CursorTerminalTyping: Sendable {
     }
 
     func compact(_ chat: CursorChatRef, started: @escaping @Sendable () -> Bool) -> CursorTypingResult {
-        guard let t = chat.terminal, program(t) != nil else { return .failed("Context Guard can't reach the chat's terminal") }
+        guard let t = chat.terminal, program(t) != nil else { return .failed("Context Guard can't reach the chat's terminal", reason: .noTerminal) }
         if let problem = checkEmpty(t) { return problem }
-        guard type(t, text: "/summarize") else { return .failed("the terminal didn't take the text") }
+        guard type(t, text: "/summarize") else { return .failed("the terminal didn't take the text", reason: .terminalInput) }
         pause(0.6)
         guard let screen = read(t), CursorCLIScreen.boxText(screen) == "/summarize",
               CursorCLIScreen.pickedCommand(screen)?.hasPrefix("/summarize") == true else {
             clear(t)
-            return .failed("the Cursor CLI didn't offer its /summarize command")
+            return .failed("the Cursor CLI didn't offer its /summarize command", reason: .offer)
         }
-        guard key(t, .enter) else { return .failed("the terminal didn't take Return") }
+        guard key(t, .enter) else { return .failed("the terminal didn't take Return", reason: .terminalReturn) }
         let deadline = Date().addingTimeInterval(startWait)
         while Date() < deadline {
             if started() { return .compacted(continued: false) }
             pause(0.25)
         }
-        return started() ? .compacted(continued: false) : .failed("the Cursor CLI didn't start summarizing")
+        return started() ? .compacted(continued: false) : .failed("the Cursor CLI didn't start summarizing", reason: .summaryTimeout)
     }
 
     func send(_ chat: CursorChatRef, text: String) -> CursorTypingResult {
-        guard let t = chat.terminal, program(t) != nil else { return .failed("Context Guard can't reach the chat's terminal") }
+        guard let t = chat.terminal, program(t) != nil else { return .failed("Context Guard can't reach the chat's terminal", reason: .noTerminal) }
         if let problem = checkEmpty(t) { return problem }
         let line = Self.oneLine(text)
-        guard type(t, text: line) else { return .failed("the terminal didn't take the text") }
+        guard type(t, text: line) else { return .failed("the terminal didn't take the text", reason: .terminalInput) }
         pause(0.3)
         guard let screen = read(t), let typed = CursorCLIScreen.boxText(screen),
               typed.replacingOccurrences(of: "\n", with: "").hasPrefix(String(line.prefix(20))) else {
             clear(t)
-            return .failed("the text didn't show in the Cursor CLI's prompt")
+            return .failed("the text didn't show in the Cursor CLI's prompt", reason: .verifyContinue)
         }
-        return key(t, .enter) ? .sent : .failed("the terminal didn't take Return")
+        return key(t, .enter) ? .sent : .failed("the terminal didn't take Return", reason: .terminalReturn)
     }
 
     /// nil when the box is there and empty.
     private func checkEmpty(_ t: CursorTerminal) -> CursorTypingResult? {
-        guard let screen = read(t) else { return .failed("Context Guard couldn't read the chat's terminal") }
-        guard let text = CursorCLIScreen.boxText(screen) else { return .notNow("the Cursor CLI isn't showing its prompt") }
+        guard let screen = read(t) else { return .failed("Context Guard couldn't read the chat's terminal", reason: .readPane) }
+        guard let text = CursorCLIScreen.boxText(screen) else { return .notNow("the Cursor CLI isn't showing its prompt", reason: .promptMissing) }
         return text.isEmpty ? nil : .draft
     }
 
@@ -218,8 +219,8 @@ struct CursorTerminalTyping: Sendable {
 
     private func program(_ t: CursorTerminal) -> URL? {
         switch t.kind {
-        case .tmux: return Command.find("tmux", environment: environment)
-        case .herdr: return Command.find("herdr", environment: environment, also: environment["HERDR_BIN_PATH"].map {
+        case .tmux: return find("tmux", environment, [])
+        case .herdr: return find("herdr", environment, environment["HERDR_BIN_PATH"].map {
             [($0 as NSString).deletingLastPathComponent] } ?? [])
         }
     }

@@ -1,3 +1,4 @@
+import ContextGuardCore
 @testable import ContextGuardCursor
 import XCTest
 
@@ -76,5 +77,21 @@ final class CursorAppTypingTests: XCTestCase {
     func testAnAppIsBroughtForwardByWhereItIs() {
         let app = URL(fileURLWithPath: "/Applications/Grok Build.app", isDirectory: true)
         XCTAssertEqual(CursorAppTyping.openArguments(app), ["-a", "/Applications/Grok Build.app"])
+    }
+}
+
+extension CursorAppTypingTests {
+    func testReachDistinguishesPermissionLockAndInputWithoutTouchingAWindow() {
+        let chat = CursorChatRef(id: "chat", name: "sample", pid: 0)
+        var app = CursorAppTyping()
+        app.nameNow = { _ in nil }
+        app.trusted = { false }
+        XCTAssertEqual(app.reach(chat), .noPermission)
+        app.trusted = { true }
+        app.locked = { true }
+        XCTAssertEqual(app.reach(chat), .locked)
+        app.locked = { false }
+        app.idle = { 9.9 }
+        XCTAssertEqual(app.reach(chat), .inUse)
     }
 }
